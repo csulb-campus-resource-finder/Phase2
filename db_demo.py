@@ -1,21 +1,45 @@
 import os
 from importlib import import_module
+from pathlib import Path
 
-# Load environment variables from .env when python-dotenv is installed.
-try:
-    load_dotenv = import_module("dotenv").load_dotenv
-except ModuleNotFoundError as exc:
-    if exc.name != "dotenv":
-        raise
-else:
-    load_dotenv()
 
-# Retrieve the Neon connection string from environment variables
-DATABASE_URL = os.environ.get("DATABASE_URL")
+def _load_env_file() -> None:
+    """Load .env from the script directory or nearest parent if python-dotenv is available."""
+    try:
+        load_dotenv = import_module("dotenv").load_dotenv
+    except ModuleNotFoundError as exc:
+        if exc.name != "dotenv":
+            raise
+        return
+
+    script_dir = Path(__file__).resolve().parent
+    candidates = [script_dir / ".env", *script_dir.parents]
+    for candidate in candidates:
+        env_path = candidate if candidate.name == ".env" else candidate / ".env"
+        if env_path.is_file():
+            load_dotenv(dotenv_path=env_path, override=False)
+            return
+    load_dotenv(override=False)
+
+
+_load_env_file()
+
+
+def _get_database_url() -> str:
+    """Return DATABASE_URL from the environment or raise a clear configuration error."""
+    url = os.environ.get("DATABASE_URL")
+    if not url or not url.strip():
+        script_dir = Path(__file__).resolve().parent
+        raise RuntimeError(
+            f"DATABASE_URL is not set. Add DATABASE_URL to {script_dir / '.env'} "
+            "or set it in your environment variables."
+        )
+    return url.strip()
 
 
 def _connect():
     """Connect to the database, reporting how to install the driver if absent."""
+    database_url = _get_database_url()
     try:
         psycopg = import_module("psycopg")
     except ModuleNotFoundError as exc:
@@ -25,7 +49,7 @@ def _connect():
                 "python -m pip install 'psycopg[binary]'"
             ) from exc
         raise
-    return psycopg.connect(DATABASE_URL)
+    return psycopg.connect(database_url)
 
 
 def setup_database():

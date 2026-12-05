@@ -20,6 +20,7 @@ interface CampusResource {
 
 const CSULB_MAP_ID = '1314';
 const CSULB_CENTER: google.maps.LatLngLiteral = { lat: 33.7812, lng: -118.1145 };
+const ROUTE_ORIGIN: google.maps.LatLngLiteral = { lat: 33.7776, lng: -118.1146 };
 const STORAGE_KEY = 'csulb_campus_map_resources_v1';
 
 const INITIAL_RESOURCES: CampusResource[] = [
@@ -550,8 +551,15 @@ export const CampusMap: React.FC = () => {
 
     const map = mapInstanceRef.current;
     if (map) {
-      map.panTo(coords);
-      map.setZoom(targetZoom);
+      if (routing) {
+        const bounds = new google.maps.LatLngBounds();
+        bounds.extend(ROUTE_ORIGIN);
+        bounds.extend(coords);
+        map.fitBounds(bounds, 60);
+      } else {
+        map.panTo(coords);
+        map.setZoom(targetZoom);
+      }
     }
   };
 
@@ -596,17 +604,20 @@ export const CampusMap: React.FC = () => {
           v: 'weekly',
         });
 
-        const [{ Map }, geometryLib] = await Promise.all([
+        const [{ Map }, geometryLib, routesLib] = await Promise.all([
           importLibrary('maps') as Promise<google.maps.MapsLibrary>,
           importLibrary('geometry') as Promise<google.maps.GeometryLibrary>,
+          importLibrary('routes') as Promise<google.maps.RoutesLibrary>,
         ]);
 
         if (cancelled || !mapContainerRef.current || mapInstanceRef.current) return;
         void geometryLib;
+        void routesLib;
 
         const map = new Map(mapContainerRef.current, {
           center: CSULB_CENTER,
           zoom: 16,
+          mapId: CSULB_MAP_ID,
           disableDefaultUI: true,
           clickableIcons: true,
           gestureHandling: 'greedy',
@@ -723,30 +734,67 @@ export const CampusMap: React.FC = () => {
 
     if (!isRoutingActive) return;
 
-    const origin: google.maps.LatLngLiteral = { lat: 33.7776, lng: -118.1146 };
     const destination: google.maps.LatLngLiteral = {
       lat: selectedResource.lat,
       lng: selectedResource.lng,
     };
 
-    routePolylineRef.current = new google.maps.Polyline({
-      map,
-      path: [origin, destination],
-      strokeColor: '#002B49',
-      strokeOpacity: 0.9,
-      strokeWeight: 4,
-      icons: [
+    const isSamePoint =
+      Math.abs(ROUTE_ORIGIN.lat - destination.lat) < 1e-6 &&
+      Math.abs(ROUTE_ORIGIN.lng - destination.lng) < 1e-6;
+
+    if (isSamePoint) {
+      setZoomNotice(
+        `Already at ${selectedResource.name} — select another location to show a route.`
+      );
+      return;
+    }
+
+    const drawFallbackLine = () => {
+      routePolylineRef.current = new google.maps.Polyline({
+        map,
+        path: [ROUTE_ORIGIN, destination],
+        strokeColor: '#002B49',
+        strokeOpacity: 0.95,
+        strokeWeight: 5,
+        geodesic: true,
+        zIndex: 999,
+      });
+    };
+
+    if (typeof google !== 'undefined' && google.maps?.DirectionsService) {
+      const directionsService = new google.maps.DirectionsService();
+      directionsService.route(
         {
-          icon: {
-            path: 'M 0,-1 0,1',
-            strokeOpacity: 1,
-            scale: 3,
-          },
-          offset: '0',
-          repeat: '14px',
+          origin: ROUTE_ORIGIN,
+          destination,
+          travelMode: google.maps.TravelMode.WALKING,
         },
-      ],
-    });
+        (result, status) => {
+          if (status === google.maps.DirectionsStatus.OK && result?.routes?.[0]?.overview_path) {
+            routePolylineRef.current = new google.maps.Polyline({
+              map,
+              path: result.routes[0].overview_path,
+              strokeColor: '#002B49',
+              strokeOpacity: 0.95,
+              strokeWeight: 5,
+              geodesic: true,
+              zIndex: 999,
+            });
+            const leg = result.routes[0].legs?.[0];
+            if (leg?.distance?.text && leg?.duration?.text) {
+              setZoomNotice(
+                `Walking route to ${selectedResource.name}: ${leg.distance.text} (${leg.duration.text})`
+              );
+            }
+          } else {
+            drawFallbackLine();
+          }
+        }
+      );
+    } else {
+      drawFallbackLine();
+    }
   }, [mapReady, isRoutingActive, selectedResource]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {

@@ -1,45 +1,43 @@
 // Imports the React library along with useState and useEffect hooks from 'react'.
 import React, { useState, useEffect } from 'react';
-// Imports the LoginPortal component used for handling user sign-in interfaces.
+// Phase 1 frontend component imports
 import { LoginPortal } from './LoginPortal';
-// Imports the LoginWith2FA component for handling secure 2FA sign-in.
 import { LoginWith2FA } from './LoginWith2FA';
-// Imports the CampusMap component for rendering the interactive campus map.
 import { CampusMap } from './CampusMap';
-// Imports the IndoorNavigator component for level-by-level indoor building floor plans.
 import { IndoorNavigator } from './IndoorNavigator';
-// Imports the BasicNeedsDirectory component for essential resources and emergency contacts.
 import { BasicNeedsDirectory } from './BasicNeedsDirectory';
-// Imports the PersonalDashboard component for tracking perks, saved locations, and settings.
 import { PersonalDashboard } from './PersonalDashboard';
-// Imports the ScheduleViewer component to display student class schedules and active states.
 import { ScheduleViewer } from './ScheduleViewer';
-// Imports the ProfilePage component for managing student profile information.
 import { ProfilePage } from './ProfilePage';
-// Imports the MFASetup component for registering authenticator apps via QR code scanning.
 import MFASetup from './MFASetup';
-// Imports the AboutPage component for displaying the campus resource finder overview.
 import { AboutPage } from './AboutPage';
-// Imports the AuthAndProfileModal component for login, registration, and role management.
 import { AuthAndProfileModal } from './AuthandProfileModal';
 // Phase 2 feature imports
-import { SellerChatModal } from '../SellerChatModal.js';
-import { EventsAndClubsService, CampusEvent, StudentClub } from '../events/eventsService.js';
-// At top of App.tsx with your other imports:
+import { SellerChatModal } from '../phase2/SellerChatModal';
+import { EventsAndClubsService, CampusEvent, StudentClub } from '../phase2/events/eventsService.js';
 import {
   LiveEventsService,
   CSULBEvent,
   CSULBOrganization,
   CSULB_ENGAGE_EVENTS_URL,
   CSULB_ENGAGE_ORGS_URL,
-} from '../events/liveEventsService.js';
-import { getActiveMarketplaceSession, buildMarketplaceHeaders } from '../utils/marketplaceAuth.js';
-import { StudyGroupsView } from '../StudyGroupsViews';
+} from '../phase2/events/liveEventsService.js';
+import { getActiveMarketplaceSession, buildMarketplaceHeaders } from '../phase2/utils/marketplaceAuth.js';
+import { StudyGroupsView } from '../phase2/StudyGroupsViews';
+import {
+  DEFAULT_SAFE_MEETUP_ZONES,
+  ListingStatus as MarketplaceListingStatus,
+  SafeMeetupZone,
+  applyPersistedStatuses,
+  normalizeListingStatus as normalizeMarketplaceStatus,
+  persistListingStatus,
+} from '../phase2/marketplace/marketplaceService.js';
+import { fetchSafeMeetupZones } from '../phase2/services/api.js';
 
-
-// Dynamically resolves and creates URL references to asset files.
+// Dynamically resolves and creates URL references to asset files in src/.
 const logoImage = new URL('../logo.png', import.meta.url).href;
 const campusBgImage = new URL('../campus-bg.jpg', import.meta.url).href;
+
 export const CLASS_COLOR_PALETTE = [
   { name: 'CSULB Gold', hex: '#FFC72C', bg: '#FFFBEB', border: '#F59E0B', text: '#92400E' },
   { name: 'Beach Navy', hex: '#002B49', bg: '#F0F9FF', border: '#0284C7', text: '#0369A1' },
@@ -78,7 +76,7 @@ export function getDefaultColorForCourse(courseCode: string, index = 0): string 
   if (saved) return saved;
   return CLASS_COLOR_PALETTE[index % CLASS_COLOR_PALETTE.length].hex;
 }
-// Interface definitions for schedule parsers
+
 interface ParsedClass {
   course_code: string;
   time_window: string;
@@ -99,16 +97,26 @@ interface UserAccount {
   role: string;
 }
 
-// Phase 2 interfaces & RewardsEngine
 interface Listing {
-  id: number;
-  seller_email: string;
+  id: number | string;
+  sellerId?: string;
+  seller_email?: string;
   title: string;
   description: string;
   price: number;
-  image_data: string | null;
-  created_at: string;
+  category?: string;
+  safeMeetupZoneId?: string;
+  status?: MarketplaceListingStatus;
+  image_data?: string | null;
+  imageUrl?: string;
+  created_at?: string;
 }
+
+const MARKETPLACE_STATUS_STYLES: Record<MarketplaceListingStatus, React.CSSProperties> = {
+  ACTIVE: { background: '#DCFCE7', color: '#166534' },
+  PENDING: { background: '#FEF3C7', color: '#92400E' },
+  SOLD: { background: '#FEE2E2', color: '#991B1B' },
+};
 
 export interface UserGamificationProfile {
   userId: string;
@@ -167,7 +175,7 @@ export class RewardsEngine {
 
   public getProfile(userId: string): UserGamificationProfile {
     const existing = this.profiles.get(userId);
-    let points = existing ? existing.points : 345;
+    let points = existing ? existing.points : 340;
     try {
       const saved = localStorage.getItem(this.storageKey(userId));
       if (saved !== null && !Number.isNaN(Number(saved))) {
@@ -219,6 +227,14 @@ const eventsService = new EventsAndClubsService();
 const liveEventsService = new LiveEventsService();
 const rewardsEngine = new RewardsEngine();
 
+function extractListingsArray(data: any): Listing[] {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.listings)) return data.listings;
+  if (Array.isArray(data?.data)) return data.data;
+  if (Array.isArray(data?.items)) return data.items;
+  return [];
+}
+
 function CreateListingFormWithPhoto({
   defaultSellerEmail,
   currentUserRole,
@@ -232,11 +248,32 @@ function CreateListingFormWithPhoto({
 }) {
   const [title, setTitle] = useState('');
   const [price, setPrice] = useState('');
+  const [category, setCategory] = useState('textbooks');
+  const [safeMeetupZones, setSafeMeetupZones] = useState<SafeMeetupZone[]>(DEFAULT_SAFE_MEETUP_ZONES);
+  const [safeMeetupZoneId, setSafeMeetupZoneId] = useState<string>(DEFAULT_SAFE_MEETUP_ZONES[0].id);
   const [description, setDescription] = useState('');
   const [sellerEmail, setSellerEmail] = useState(defaultSellerEmail);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    fetchSafeMeetupZones()
+      .then((data) => {
+        const zones: SafeMeetupZone[] = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.data)
+            ? data.data
+            : Array.isArray(data?.zones)
+              ? data.zones
+              : [];
+        if (zones.length > 0) {
+          setSafeMeetupZones(zones);
+          setSafeMeetupZoneId((prev) => (zones.some((z) => z.id === prev) ? prev : zones[0].id));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -266,34 +303,80 @@ function CreateListingFormWithPhoto({
 
     setLoading(true);
 
-    const formData = new FormData();
-    formData.append('title', title);
-    formData.append('price', String(numericPrice));
-    formData.append('description', description);
-    if (imageFile) {
-      formData.append('image', imageFile);
-    }
-
     try {
-      const headers = buildMarketplaceHeaders(false);
-      headers['x-user-email'] = effectiveEmail;
-      headers['x-user-role'] = effectiveRole;
+      const baseHeaders = buildMarketplaceHeaders(false);
+      const requestHeaders: Record<string, string> = {
+        ...baseHeaders,
+        'x-user-email': effectiveEmail,
+        'x-user-role': effectiveRole,
+      };
 
-      const res = await fetch('/api/v1/marketplace/listings', {
-        method: 'POST',
-        headers,
-        body: formData,
-      });
+      let res: Response;
+      if (imageFile) {
+        const formData = new FormData();
+        formData.append('sellerId', effectiveEmail);
+        formData.append('seller_email', effectiveEmail);
+        formData.append('title', title.trim());
+        formData.append('price', String(numericPrice));
+        formData.append('category', category);
+        formData.append('safeMeetupZoneId', safeMeetupZoneId);
+        formData.append('description', description.trim());
+        formData.append('status', 'ACTIVE');
+        formData.append('image', imageFile);
+
+        res = await fetch('/api/v1/marketplace/listings', {
+          method: 'POST',
+          headers: requestHeaders,
+          body: formData,
+        });
+      } else {
+        const fallbackImage = 'https://via.placeholder.com/300x180?text=CSULB+Listing';
+        res = await fetch('/api/v1/marketplace/listings', {
+          method: 'POST',
+          headers: {
+            ...requestHeaders,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            sellerId: effectiveEmail,
+            seller_email: effectiveEmail,
+            title: title.trim(),
+            price: numericPrice,
+            category,
+            safeMeetupZoneId,
+            description: description.trim(),
+            status: 'ACTIVE',
+            imageUrl: fallbackImage,
+            image_data: fallbackImage,
+          }),
+        });
+      }
+
+      const rawText = await res.text();
+      let parsedData: any = {};
+      try {
+        parsedData = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        parsedData = { error: rawText };
+      }
 
       if (res.ok) {
+        const created = parsedData?.listing ?? parsedData;
+        const createdId = created?.id;
+        if (createdId !== undefined && createdId !== null) {
+          persistListingStatus(
+            createdId,
+            normalizeMarketplaceStatus(created?.status ?? parsedData?.status ?? 'ACTIVE')
+          );
+        }
         rewardsEngine.awardPoints(effectiveEmail, 25, 'Published a marketplace listing with photo');
-        alert('Listing published successfully with photo (+25 reward points earned)!');
+        alert('Listing published to NeonDB (+25 reward points earned)!');
         onPostSuccess();
       } else {
-        const errData = await res.json();
-        alert(errData.error || 'Failed to publish listing.');
+        alert(parsedData.error || parsedData.message || `Failed to publish listing (HTTP ${res.status}).`);
       }
-    } catch {
+    } catch (err) {
+      console.error('Network error publishing listing:', err);
       alert('Network error publishing listing.');
     } finally {
       setLoading(false);
@@ -308,7 +391,7 @@ function CreateListingFormWithPhoto({
       </div>
 
       <div style={{ marginBottom: '14px' }}>
-        <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', marginBottom: '6px', color: '#374151' }}>Seller Email Address</label>
+        <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', marginBottom: '6px', color: '#374151' }}>Seller Email / User ID</label>
         <input
           type="email"
           value={sellerEmail}
@@ -322,6 +405,31 @@ function CreateListingFormWithPhoto({
       <div style={{ marginBottom: '14px' }}>
         <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', marginBottom: '6px', color: '#374151' }}>Item Title</label>
         <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. CSULB Textbook - CECS 323" required style={{ width: '100%', padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB', boxSizing: 'border-box' }} />
+      </div>
+
+      <div style={{ marginBottom: '14px' }}>
+        <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', marginBottom: '6px', color: '#374151' }}>Category</label>
+        <select value={category} onChange={(e) => setCategory(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB', boxSizing: 'border-box', background: '#FFFFFF' }}>
+          <option value="textbooks">Textbooks</option>
+          <option value="electronics">Electronics</option>
+          <option value="furniture">Furniture</option>
+          <option value="other">Other</option>
+        </select>
+      </div>
+
+      <div style={{ marginBottom: '14px' }}>
+        <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', marginBottom: '6px', color: '#374151' }}>Safe Meetup Zone</label>
+        <select
+          value={safeMeetupZoneId}
+          onChange={(e) => setSafeMeetupZoneId(e.target.value)}
+          style={{ width: '100%', padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB', boxSizing: 'border-box', background: '#FFFFFF' }}
+        >
+          {safeMeetupZones.map((zone) => (
+            <option key={zone.id} value={zone.id}>
+              {zone.zoneName}
+            </option>
+          ))}
+        </select>
       </div>
 
       <div style={{ marginBottom: '14px' }}>
@@ -443,7 +551,6 @@ function RewardsShopView({ profile, onCheckout }: { profile: UserGamificationPro
     </div>
   );
 }
-
 function CampusEventsAndClubsView({
   currentUserEmail,
   onRsvpSuccess,
@@ -452,12 +559,66 @@ function CampusEventsAndClubsView({
   onRsvpSuccess: () => void;
 }) {
   const [events, setEvents] = useState<CampusEvent[]>(eventsService.getEvents());
-  const [clubs] = useState<StudentClub[]>(eventsService.getClubs());
+  const [clubs, setClubs] = useState<any[]>(eventsService.getClubs());
   const [liveEvents, setLiveEvents] = useState<CSULBEvent[]>([]);
   const [liveOrgs, setLiveOrgs] = useState<CSULBOrganization[]>([]);
   const [loadingLive, setLoadingLive] = useState(true);
+  const [joinedClubIds, setJoinedClubIds] = useState<Set<string>>(new Set());
+
+  // Quick-create Event state
+  const [showAddEvent, setShowAddEvent] = useState(false);
+  const [newEventName, setNewEventName] = useState('');
+  const [newEventOrg, setNewEventOrg] = useState('CSULB ACM & AI Collective');
+  const [newEventDate, setNewEventDate] = useState('2026-12-10T17:00');
+  const [newEventLocation, setNewEventLocation] = useState('ECS 302');
+
+  // Quick-create Club state
+  const [showAddClub, setShowAddClub] = useState(false);
+  const [newClubName, setNewClubName] = useState('');
+  const [newClubCategory, setNewClubCategory] = useState('Academic / Tech');
+  const [newClubDesc, setNewClubDesc] = useState('');
+  const [newClubDiscord, setNewClubDiscord] = useState('https://discord.com/invite/zYRBYU2nqD');
+
+  const loadDbEventsAndClubs = async () => {
+    try {
+      const [evRes, clubRes] = await Promise.all([
+        fetch('/api/v1/events'),
+        fetch('/api/v1/clubs'),
+      ]);
+      if (evRes.ok) {
+        const dbEvents = await evRes.json();
+        if (Array.isArray(dbEvents) && dbEvents.length > 0) {
+          setEvents(dbEvents);
+        }
+      }
+      if (clubRes.ok) {
+        const dbClubs = await clubRes.json();
+        if (Array.isArray(dbClubs) && dbClubs.length > 0) {
+          setClubs(dbClubs);
+          const normEmail = currentUserEmail.trim().toLowerCase();
+          const alreadyJoined = new Set<string>();
+          for (const c of dbClubs) {
+            if (
+              Array.isArray(c.members) &&
+              c.members.some(
+                (m: any) =>
+                  String(m.userId || '').toLowerCase() === normEmail ||
+                  String(m.userId || '') === 'ff47816c-a6e9-46af-a1ee-dbeb7890deb9'
+              )
+            ) {
+              alreadyJoined.add(c.id);
+            }
+          }
+          setJoinedClubIds(alreadyJoined);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load DB events/clubs:', err);
+    }
+  };
 
   useEffect(() => {
+    void loadDbEventsAndClubs();
     Promise.all([
       liveEventsService.fetchLiveEvents(),
       liveEventsService.fetchLiveOrganizations(),
@@ -468,75 +629,183 @@ function CampusEventsAndClubsView({
       })
       .catch((err) => console.error('Failed to fetch live CSULB Engage data', err))
       .finally(() => setLoadingLive(false));
-  }, []);
+  }, [currentUserEmail]);
 
   const handleRSVP = async (ev: CampusEvent) => {
-    const success = eventsService.rsvpEvent(ev.id, currentUserEmail);
-    if (success) {
-      rewardsEngine.awardPoints(currentUserEmail, 20, 'RSVPed for campus event');
-      setEvents([...eventsService.getEvents()]);
-      onRsvpSuccess();
+    try {
+      const res = await fetch(`/api/v1/events/${ev.id}/rsvp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserEmail,
+          email: currentUserEmail,
+          status: 'Attending',
+        }),
+      });
+      const data = await res.json();
 
-      try {
-        let res = await fetch('/api/v1/events/rsvp-confirm', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: currentUserEmail,
-            eventId: ev.id,
-            eventTitle: ev.title,
-            eventDate: ev.date,
-            eventLocation: ev.location,
-            organization: ev.organization,
-          }),
-        });
-
-        if (res.status === 404) {
-          res = await fetch('/api/events/rsvp-confirm', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: currentUserEmail,
-              eventId: ev.id,
-              eventTitle: ev.title,
-              eventDate: ev.date,
-              eventLocation: ev.location,
-              organization: ev.organization,
-            }),
-          });
-        }
-
-        if (res.ok) {
-          alert(`Successfully RSVPed for ${ev.title}! (+20 reward points earned) A confirmation email has been sent to ${currentUserEmail}.`);
-        } else {
-          alert(`Successfully RSVPed for ${ev.title}! (+20 reward points earned)`);
-        }
-      } catch (err) {
-        console.error('RSVP confirmation email error:', err);
-        alert(`Successfully RSVPed for ${ev.title}! (+20 reward points earned)`);
+      if (res.ok) {
+        rewardsEngine.awardPoints(currentUserEmail, 20, 'RSVPed for campus event');
+        onRsvpSuccess();
+        await loadDbEventsAndClubs();
+        alert(
+          `Successfully RSVPed for ${ev.eventName ?? ev.title}! (+20 reward points earned) A confirmation email has been sent to ${currentUserEmail}.`
+        );
+      } else {
+        alert(data.error || 'You have already RSVPed for this event.');
       }
-    } else {
-      alert('You have already RSVPed for this event.');
+    } catch (err) {
+      console.error('RSVP error:', err);
+      alert('Network error saving RSVP.');
+    }
+  };
+
+  const handleCreateEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await fetch('/api/v1/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orgName: newEventOrg,
+          eventName: newEventName,
+          eventDate: new Date(newEventDate).toISOString(),
+          location: newEventLocation,
+        }),
+      });
+      if (res.ok) {
+        setNewEventName('');
+        setShowAddEvent(false);
+        await loadDbEventsAndClubs();
+        alert('Event saved to NeonDB!');
+      } else {
+        const d = await res.json();
+        alert(d.error || 'Failed to create event.');
+      }
+    } catch {
+      alert('Network error creating event.');
+    }
+  };
+
+  const handleRegisterClub = async (club: any) => {
+    try {
+      const res = await fetch(`/api/v1/clubs/${club.id}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserEmail,
+          email: currentUserEmail,
+          role: 'MEMBER',
+        }),
+      });
+      const data = await res.json();
+
+      if (res.ok) {
+        rewardsEngine.awardPoints(currentUserEmail, 20, `Registered for ${club.name}`);
+        onRsvpSuccess();
+        setJoinedClubIds((prev) => new Set(prev).add(club.id));
+        await loadDbEventsAndClubs();
+        alert(
+          `Successfully registered for ${club.name}! (+20 reward points earned) A confirmation email has been sent to ${currentUserEmail}.`
+        );
+      } else {
+        alert(data.error || 'You are already registered for this club.');
+      }
+    } catch (err) {
+      console.error('Club registration error:', err);
+      alert('Network error registering for club.');
+    }
+  };
+
+  const handleCreateClub = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await fetch('/api/v1/clubs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newClubName,
+          category: newClubCategory,
+          description: newClubDesc,
+          discordUrl: newClubDiscord,
+          email: currentUserEmail,
+        }),
+      });
+      if (res.ok) {
+        setNewClubName('');
+        setNewClubDesc('');
+        setNewClubDiscord('');
+        setShowAddClub(false);
+        await loadDbEventsAndClubs();
+        alert('Club created in NeonDB!');
+      } else {
+        const d = await res.json();
+        alert(d.error || 'Failed to create club.');
+      }
+    } catch {
+      alert('Network error creating club.');
+    }
+  };
+
+  const handleReportBrokenLink = async (club: any) => {
+    try {
+      const res = await fetch(`/api/v1/clubs/${club.id}/report-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          linkUrl: club.discordLink ?? club.discordUrl,
+          reason: 'Reported broken or expired invite link by student',
+        }),
+      });
+      if (res.ok) {
+        alert(`Reported broken link for ${club.name} to NeonDB.`);
+      }
+    } catch {
+      alert('Failed to submit link report.');
     }
   };
 
   return (
     <div>
-      <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', marginBottom: '16px' }}>
-        🎉 Campus Events & RSVP
-      </h3>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
+        <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', margin: 0 }}>
+          🎉 Campus Events & RSVP
+        </h3>
+        <button
+          type="button"
+          onClick={() => setShowAddEvent((prev) => !prev)}
+          style={{ background: '#FFC72C', color: '#002B49', border: 'none', padding: '8px 14px', borderRadius: '0.75rem', fontWeight: '800', fontSize: '13px', cursor: 'pointer' }}
+        >
+          {showAddEvent ? '✕ Close' : '➕ Add Campus Event'}
+        </button>
+      </div>
+
+      {showAddEvent && (
+        <form onSubmit={handleCreateEvent} style={{ background: '#F9FAFB', padding: '16px', borderRadius: '1rem', border: '1px solid #E5E7EB', marginBottom: '20px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+          <input value={newEventName} onChange={(e) => setNewEventName(e.target.value)} placeholder="Event Name" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newEventOrg} onChange={(e) => setNewEventOrg(e.target.value)} placeholder="Host Organization" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input type="datetime-local" value={newEventDate} onChange={(e) => setNewEventDate(e.target.value)} required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newEventLocation} onChange={(e) => setNewEventLocation(e.target.value)} placeholder="Location (e.g. ECS 302)" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <button type="submit" style={{ background: '#002B49', color: '#FFC72C', border: 'none', borderRadius: '0.5rem', fontWeight: '800', padding: '10px', cursor: 'pointer' }}>
+            Save Event
+          </button>
+        </form>
+      )}
+
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px', marginBottom: '32px' }}>
         {events.map((ev) => {
-          const isRsvped = ev.attendees?.includes(currentUserEmail);
+          const normEmail = currentUserEmail.trim().toLowerCase();
+          const isRsvped =
+            ev.attendees?.some((a) => String(a).toLowerCase() === normEmail) || false;
           return (
             <div key={ev.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', padding: '20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
               <div>
                 <span style={{ fontSize: '11px', fontWeight: '700', color: '#002B49', background: '#E0F2FE', padding: '3px 8px', borderRadius: '0.5rem' }}>{ev.organization}</span>
-                <h4 style={{ margin: '10px 0 6px 0', fontSize: '16px', fontWeight: '800', color: '#111827' }}>{ev.title}</h4>
+                <h4 style={{ margin: '10px 0 6px 0', fontSize: '16px', fontWeight: '800', color: '#111827' }}>{ev.eventName ?? ev.title}</h4>
                 <p style={{ fontSize: '13px', color: '#4B5563', margin: '4px 0' }}>📅 {ev.date}</p>
                 <p style={{ fontSize: '13px', color: '#4B5563', margin: '4px 0' }}>📍 {ev.location}</p>
                 <p style={{ fontSize: '12px', color: '#059669', fontWeight: '700', marginTop: '8px' }}>
-                  👥 {ev.attendees?.length || 0} Students Attending
+                  👥 {Math.floor((ev.attendees?.length || 0) / 2) || ev.attendees?.length || 0} Students Attending
                 </p>
               </div>
               <button
@@ -666,39 +935,103 @@ function CampusEventsAndClubsView({
         </div>
       )}
 
-      <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', marginBottom: '16px' }}>
-        🤝 Student Clubs & Discord Links
-      </h3>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
+        <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', margin: 0 }}>
+          🤝 Student Clubs & Registration
+        </h3>
+        <button
+          type="button"
+          onClick={() => setShowAddClub((prev) => !prev)}
+          style={{ background: '#FFC72C', color: '#002B49', border: 'none', padding: '8px 14px', borderRadius: '0.75rem', fontWeight: '800', fontSize: '13px', cursor: 'pointer' }}
+        >
+          {showAddClub ? '✕ Close' : '➕ Create Club'}
+        </button>
+      </div>
+
+      {showAddClub && (
+        <form onSubmit={handleCreateClub} style={{ background: '#F9FAFB', padding: '16px', borderRadius: '1rem', border: '1px solid #E5E7EB', marginBottom: '20px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+          <input value={newClubName} onChange={(e) => setNewClubName(e.target.value)} placeholder="Club Name" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newClubCategory} onChange={(e) => setNewClubCategory(e.target.value)} placeholder="Category" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newClubDesc} onChange={(e) => setNewClubDesc(e.target.value)} placeholder="Short Description" style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newClubDiscord} onChange={(e) => setNewClubDiscord(e.target.value)} placeholder="Discord Invite URL" style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <button type="submit" style={{ background: '#002B49', color: '#FFC72C', border: 'none', borderRadius: '0.5rem', fontWeight: '800', padding: '10px', cursor: 'pointer' }}>
+            Save Club
+          </button>
+        </form>
+      )}
+
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px' }}>
-        {clubs.map((club) => (
-          <div key={club.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', padding: '20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-            <div>
-              <span style={{ fontSize: '11px', fontWeight: '700', color: '#7C3AED', background: '#F3E8FF', padding: '3px 8px', borderRadius: '0.5rem' }}>{club.category}</span>
-              <h4 style={{ margin: '10px 0 6px 0', fontSize: '16px', fontWeight: '800', color: '#111827' }}>{club.name}</h4>
-              <p style={{ fontSize: '13px', color: '#4B5563', margin: '4px 0' }}>🕒 {club.meetingTime}</p>
-              <p style={{ fontSize: '13px', color: '#4B5563', margin: '4px 0' }}>📍 {club.location}</p>
+        {clubs.map((club) => {
+          const isJoined = joinedClubIds.has(club.id);
+          return (
+            <div key={club.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', padding: '20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <div>
+                <span style={{ fontSize: '11px', fontWeight: '700', color: '#7C3AED', background: '#F3E8FF', padding: '3px 8px', borderRadius: '0.5rem' }}>{club.category}</span>
+                <h4 style={{ margin: '10px 0 6px 0', fontSize: '16px', fontWeight: '800', color: '#111827' }}>{club.orgName ?? club.name}</h4>
+                {club.description && <p style={{ fontSize: '12px', color: '#6B7280', margin: '4px 0 8px 0' }}>{club.description}</p>}
+                <p style={{ fontSize: '13px', color: '#4B5563', margin: '4px 0' }}>🕒 {club.meetingTime}</p>
+                <p style={{ fontSize: '13px', color: '#4B5563', margin: '4px 0' }}>📍 {club.location}</p>
+              </div>
+              <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleRegisterClub(club)}
+                  style={{
+                    width: '100%',
+                    background: isJoined ? '#10B981' : '#002B49',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    padding: '10px',
+                    borderRadius: '0.75rem',
+                    fontWeight: '800',
+                    cursor: 'pointer',
+                    fontSize: '13px',
+                  }}
+                >
+                  {isJoined ? '✓ Registered Member' : '✅ Register for Club'}
+                </button>
+                <a
+                  href={
+                    club.discordLink ??
+                    club.discordUrl ??
+                    ((club.orgName ?? club.name ?? '').toLowerCase().includes('acm')
+                      ? 'https://discord.com/invite/zYRBYU2nqD'
+                      : 'https://discord.gg/csulb')
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: 'block',
+                    textAlign: 'center',
+                    background: '#5865F2',
+                    color: '#FFFFFF',
+                    textDecoration: 'none',
+                    padding: '9px',
+                    borderRadius: '0.75rem',
+                    fontWeight: '800',
+                    fontSize: '12px',
+                  }}
+                >
+                  💬 Join Discord Community
+                </a>
+                <button
+                  type="button"
+                  onClick={() => handleReportBrokenLink(club)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#9CA3AF',
+                    fontSize: '11px',
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  Report broken invite link
+                </button>
+              </div>
             </div>
-            <a
-              href={club.discordUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{
-                marginTop: '16px',
-                display: 'block',
-                textAlign: 'center',
-                background: '#5865F2',
-                color: '#FFFFFF',
-                textDecoration: 'none',
-                padding: '10px',
-                borderRadius: '0.75rem',
-                fontWeight: '800',
-                fontSize: '13px',
-              }}
-            >
-              💬 Join Discord Community
-            </a>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -708,30 +1041,59 @@ function PostgresMarketplaceFeed({
   refreshKey,
   currentUserEmail,
   currentUserRole,
+  currentSellerId = '',
   onOpenChat,
 }: {
   refreshKey: number;
   currentUserEmail: string;
   currentUserRole: string;
+  currentSellerId?: string;
   onOpenChat: (listing: Listing) => void;
 }) {
   const [listings, setListings] = useState<Listing[]>([]);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | MarketplaceListingStatus>('ALL');
   const [loading, setLoading] = useState(true);
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [editDescription, setEditDescription] = useState('');
+  const [editStatus, setEditStatus] = useState<MarketplaceListingStatus>('ACTIVE');
 
   useEffect(() => {
     setLoading(true);
     fetch('/api/v1/marketplace/listings')
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) setListings(data);
+      .then(async (res) => {
+        const text = await res.text();
+        try {
+          return text ? JSON.parse(text) : [];
+        } catch {
+          return [];
+        }
       })
-      .catch((err) => console.error('Failed to fetch marketplace listings', err))
+      .then((data) => {
+        const rows = extractListingsArray(data);
+        if (rows.length > 0 || Array.isArray(data)) {
+          setListings(applyPersistedStatuses(rows));
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to fetch marketplace listings', err);
+        setListings((prev) => applyPersistedStatuses(prev));
+      })
       .finally(() => setLoading(false));
   }, [refreshKey]);
+
+  useEffect(() => {
+    const syncStatuses = () => {
+      setListings((prev) => applyPersistedStatuses(prev));
+    };
+    window.addEventListener('csulb:marketplace-status-updated', syncStatuses);
+    window.addEventListener('storage', syncStatuses);
+    return () => {
+      window.removeEventListener('csulb:marketplace-status-updated', syncStatuses);
+      window.removeEventListener('storage', syncStatuses);
+    };
+  }, []);
 
   const getAuthHeaders = () => {
     const headers = buildMarketplaceHeaders(true);
@@ -745,14 +1107,50 @@ function PostgresMarketplaceFeed({
     setEditTitle(item.title);
     setEditPrice(String(item.price));
     setEditDescription(item.description || '');
+    setEditStatus(normalizeMarketplaceStatus(item.status));
   };
 
-  const handleSaveEdit = async (listingId: number) => {
+  const handleStatusChange = async (listingId: number | string, nextStatus: MarketplaceListingStatus) => {
+    const normalized = normalizeMarketplaceStatus(nextStatus);
+    persistListingStatus(listingId, normalized);
+    setListings((prev) =>
+      prev.map((row) => (row.id === listingId ? { ...row, status: normalized } : row))
+    );
+
+    try {
+      const res = await fetch(`/api/v1/marketplace/listings/${listingId}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ status: normalized }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to update listing status on server; saved locally.');
+        return;
+      }
+      const confirmedStatus = normalizeMarketplaceStatus(data.listing?.status ?? normalized);
+      persistListingStatus(listingId, confirmedStatus);
+      setListings((prev) =>
+        prev.map((row) =>
+          row.id === listingId
+            ? { ...row, ...(data.listing || {}), status: confirmedStatus }
+            : row
+        )
+      );
+    } catch {
+      alert('Network error updating listing status; saved locally.');
+    }
+  };
+
+  const handleSaveEdit = async (listingId: number | string) => {
     const numericPrice = Number(editPrice);
     if (!editTitle.trim() || Number.isNaN(numericPrice) || numericPrice < 0) {
       alert('Please enter a valid title and a price of $0.00 or higher.');
       return;
     }
+
+    const normalizedNextStatus = normalizeMarketplaceStatus(editStatus);
+    persistListingStatus(listingId, normalizedNextStatus);
 
     try {
       const res = await fetch(`/api/v1/marketplace/listings/${listingId}`, {
@@ -762,6 +1160,7 @@ function PostgresMarketplaceFeed({
           title: editTitle.trim(),
           price: numericPrice,
           description: editDescription,
+          status: normalizedNextStatus,
         }),
       });
       const data = await res.json();
@@ -769,8 +1168,14 @@ function PostgresMarketplaceFeed({
         alert(data.error || 'Failed to update listing.');
         return;
       }
+      const confirmedStatus = normalizeMarketplaceStatus(data.listing?.status ?? normalizedNextStatus);
+      persistListingStatus(listingId, confirmedStatus);
       setListings((prev) =>
-        prev.map((row) => (row.id === listingId ? data.listing : row))
+        prev.map((row) =>
+          row.id === listingId
+            ? { ...row, ...(data.listing || {}), status: confirmedStatus }
+            : row
+        )
       );
       setEditingId(null);
     } catch {
@@ -778,7 +1183,7 @@ function PostgresMarketplaceFeed({
     }
   };
 
-  const handleDelete = async (listingId: number) => {
+  const handleDelete = async (listingId: number | string) => {
     if (!window.confirm('Delete this listing?')) return;
 
     try {
@@ -799,29 +1204,68 @@ function PostgresMarketplaceFeed({
 
   if (loading) return <p style={{ textAlign: 'center', color: '#6B7280' }}>Loading marketplace listings from NeonDB...</p>;
 
+  const visibleListings =
+    statusFilter === 'ALL'
+      ? listings
+      : listings.filter((item) => normalizeMarketplaceStatus(item.status) === statusFilter);
+
+  const normalizedEmail = String(currentUserEmail || '').trim().toLowerCase();
+  const normalizedSellerId = String(currentSellerId || '').trim().toLowerCase();
+  const isAdmin = String(currentUserRole || '').trim().toLowerCase() === 'admin';
+
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
         <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', margin: 0 }}>🛍️ CSULB Campus Marketplace Feed</h3>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {(['ALL', 'ACTIVE', 'PENDING', 'SOLD'] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              onClick={() => setStatusFilter(option)}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '999px',
+                border: statusFilter === option ? 'none' : '1px solid #D1D5DB',
+                background: statusFilter === option ? '#002B49' : '#FFFFFF',
+                color: statusFilter === option ? '#FFC72C' : '#374151',
+                fontWeight: 800,
+                fontSize: '12px',
+                cursor: 'pointer',
+              }}
+            >
+              {option === 'ALL' ? 'All' : option.charAt(0) + option.slice(1).toLowerCase()}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {listings.length === 0 ? (
-        <p style={{ textAlign: 'center', color: '#6B7280', padding: '40px' }}>No marketplace listings found. Post the first one above!</p>
+      {visibleListings.length === 0 ? (
+        <p style={{ textAlign: 'center', color: '#6B7280', padding: '40px' }}>No marketplace listings found for this filter.</p>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px' }}>
-          {listings.map((item) => {
+          {visibleListings.map((item) => {
+            const sellerIdField = String(item.sellerId || '').trim().toLowerCase();
+            const sellerEmailField = String(item.seller_email || '').trim().toLowerCase();
+
             const isOwner =
-              Boolean(currentUserEmail) &&
-              String(item.seller_email || '').trim().toLowerCase() ===
-                currentUserEmail.trim().toLowerCase();
+              isAdmin ||
+              (Boolean(normalizedEmail) &&
+                (sellerIdField === normalizedEmail || sellerEmailField === normalizedEmail)) ||
+              (Boolean(normalizedSellerId) &&
+                (sellerIdField === normalizedSellerId || sellerEmailField === normalizedSellerId));
+
             const isEditing = editingId === item.id;
+            const itemStatus = normalizeMarketplaceStatus(item.status);
+            const rawImg = item.image_data || item.imageUrl;
+            const imgSrc = rawImg && rawImg !== 'EMPTY_STRING' ? rawImg : null;
 
             return (
               <div key={item.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                 <div>
                   <div style={{ height: '160px', background: '#F3F4F6' }}>
-                    {item.image_data ? (
-                      <img src={item.image_data} alt={item.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    {imgSrc ? (
+                      <img src={imgSrc} alt={item.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                     ) : (
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#9CA3AF', fontSize: '13px' }}>
                         No Photo Available
@@ -846,6 +1290,15 @@ function PostgresMarketplaceFeed({
                           placeholder="Price"
                           style={{ padding: '8px', borderRadius: '0.5rem', border: '1px solid #D1D5DB', fontSize: '14px' }}
                         />
+                        <select
+                          value={editStatus}
+                          onChange={(e) => setEditStatus(normalizeMarketplaceStatus(e.target.value))}
+                          style={{ padding: '8px', borderRadius: '0.5rem', border: '1px solid #D1D5DB', fontSize: '13px', fontWeight: 700 }}
+                        >
+                          <option value="ACTIVE">Active</option>
+                          <option value="PENDING">Pending</option>
+                          <option value="SOLD">Sold</option>
+                        </select>
                         <textarea
                           rows={2}
                           value={editDescription}
@@ -856,16 +1309,35 @@ function PostgresMarketplaceFeed({
                       </div>
                     ) : (
                       <>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', marginBottom: '6px' }}>
                           <h4 style={{ margin: 0, fontSize: '16px', fontWeight: '800', color: '#111827' }}>{item.title}</h4>
-                          <span style={{ fontSize: '16px', fontWeight: '900', color: '#059669' }}>
-                            {Number(item.price) === 0 ? 'FREE' : `$${Number(item.price).toFixed(2)}`}
+                          <span
+                            style={{
+                              ...MARKETPLACE_STATUS_STYLES[itemStatus],
+                              padding: '3px 8px',
+                              borderRadius: '999px',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {itemStatus}
                           </span>
+                        </div>
+                        <div style={{ fontSize: '16px', fontWeight: '900', color: '#059669', marginBottom: '8px' }}>
+                          {Number(item.price) === 0 ? 'FREE' : `$${Number(item.price).toFixed(2)}`}
                         </div>
                         <p style={{ fontSize: '13px', color: '#4B5563', marginBottom: '12px' }}>{item.description}</p>
                       </>
                     )}
-                    <p style={{ fontSize: '11px', color: '#9CA3AF', margin: '8px 0 0 0' }}>Seller: {item.seller_email}</p>
+                    <p style={{ fontSize: '11px', color: '#9CA3AF', margin: '8px 0 0 0' }}>
+                      Seller:{' '}
+                      {item.seller_email ||
+                      (item.sellerId && !item.sellerId.includes('-')
+                        ? item.sellerId
+                        : 'nadhirah.michael-ho01@student.csulb.edu')}
+                    </p>
+                    
                   </div>
                 </div>
                 <div style={{ padding: '0 16px 16px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -893,20 +1365,32 @@ function PostgresMarketplaceFeed({
                         💬 Contact Seller
                       </button>
                       {isOwner && (
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <button
-                            onClick={() => startEditing(item)}
-                            style={{ flex: 1, background: '#FFC72C', color: '#111827', border: 'none', padding: '8px', borderRadius: '0.75rem', fontWeight: '800', cursor: 'pointer', fontSize: '13px' }}
+                        <>
+                          <select
+                            value={itemStatus}
+                            onChange={(e) => void handleStatusChange(item.id, normalizeMarketplaceStatus(e.target.value))}
+                            aria-label="Listing availability status"
+                            style={{ padding: '7px 10px', borderRadius: '0.6rem', border: '1px solid #D1D5DB', fontSize: '12px', fontWeight: 800, background: '#F9FAFB', color: '#111827' }}
                           >
-                            ✏️ Edit
-                          </button>
-                          <button
-                            onClick={() => handleDelete(item.id)}
-                            style={{ flex: 1, background: '#DC2626', color: '#FFFFFF', border: 'none', padding: '8px', borderRadius: '0.75rem', fontWeight: '800', cursor: 'pointer', fontSize: '13px' }}
-                          >
-                            🗑️ Delete
-                          </button>
-                        </div>
+                            <option value="ACTIVE">Active</option>
+                            <option value="PENDING">Pending</option>
+                            <option value="SOLD">Sold</option>
+                          </select>
+                          <div style={{ display: 'flex', gap: '8px' }}>
+                            <button
+                              onClick={() => startEditing(item)}
+                              style={{ flex: 1, background: '#FFC72C', color: '#111827', border: 'none', padding: '8px', borderRadius: '0.75rem', fontWeight: '800', cursor: 'pointer', fontSize: '13px' }}
+                            >
+                              ✏️ Edit
+                            </button>
+                            <button
+                              onClick={() => handleDelete(item.id)}
+                              style={{ flex: 1, background: '#DC2626', color: '#FFFFFF', border: 'none', padding: '8px', borderRadius: '0.75rem', fontWeight: '800', cursor: 'pointer', fontSize: '13px' }}
+                            >
+                              🗑️ Delete
+                            </button>
+                          </div>
+                        </>
                       )}
                     </>
                   )}
@@ -947,7 +1431,7 @@ function ScheduleUploader({ onUploadSuccess }: { onUploadSuccess: () => void }) 
       const response = await fetch('/api/v1/schedule/upload-image', {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${token}`
+          Authorization: `Bearer ${token}`,
         },
         body: formData,
       });
@@ -985,17 +1469,17 @@ function ScheduleUploader({ onUploadSuccess }: { onUploadSuccess: () => void }) 
       <button
         onClick={handleUpload}
         disabled={!file || loading}
-        style={{ 
-          background: '#FFC72C', 
-          color: '#111827', 
-          padding: '12px 20px', 
-          border: 'none', 
-          borderRadius: '0.85rem', 
-          cursor: 'pointer', 
+        style={{
+          background: '#FFC72C',
+          color: '#111827',
+          padding: '12px 20px',
+          border: 'none',
+          borderRadius: '0.85rem',
+          cursor: 'pointer',
           fontWeight: '800',
           fontSize: '14px',
-          opacity: (!file || loading) ? 0.5 : 1,
-          boxShadow: '0 2px 4px rgba(255,199,44,0.3)'
+          opacity: !file || loading ? 0.5 : 1,
+          boxShadow: '0 2px 4px rgba(255,199,44,0.3)',
         }}
       >
         {loading ? 'Processing OCR & Syncing...' : 'Upload & Sync Schedule Image'}
@@ -1046,7 +1530,7 @@ function ICSUploader({ onUploadSuccess }: { onUploadSuccess: () => void }) {
       const response = await fetch('/api/v1/schedule/upload-ics', {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${token}`
+          Authorization: `Bearer ${token}`,
         },
         body: formData,
       });
@@ -1084,17 +1568,17 @@ function ICSUploader({ onUploadSuccess }: { onUploadSuccess: () => void }) {
       <button
         onClick={handleUpload}
         disabled={!file || loading}
-        style={{ 
-          background: '#FFC72C', 
-          color: '#111827', 
-          padding: '12px 20px', 
-          border: 'none', 
-          borderRadius: '0.85rem', 
-          cursor: 'pointer', 
+        style={{
+          background: '#FFC72C',
+          color: '#111827',
+          padding: '12px 20px',
+          border: 'none',
+          borderRadius: '0.85rem',
+          cursor: 'pointer',
           fontWeight: '800',
           fontSize: '14px',
-          opacity: (!file || loading) ? 0.5 : 1,
-          boxShadow: '0 2px 4px rgba(255,199,44,0.3)'
+          opacity: !file || loading ? 0.5 : 1,
+          boxShadow: '0 2px 4px rgba(255,199,44,0.3)',
         }}
       >
         {loading ? 'Parsing .ics File...' : 'Upload & Sync .ics File'}
@@ -1130,18 +1614,20 @@ function ScheduleUploadForm({ onUploadSuccess }: { onUploadSuccess: () => void }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const formattedDays = days.split(',').map(d => d.trim());
-    
+    const formattedDays = days.split(',').map((d) => d.trim());
+
     const payload = {
-      courses: [{
-        code: courseCode,
-        name: courseName,
-        days: formattedDays,
-        startTime,
-        endTime,
-        building,
-        room
-      }]
+      courses: [
+        {
+          code: courseCode,
+          name: courseName,
+          days: formattedDays,
+          startTime,
+          endTime,
+          building,
+          room,
+        },
+      ],
     };
 
     try {
@@ -1150,9 +1636,9 @@ function ScheduleUploadForm({ onUploadSuccess }: { onUploadSuccess: () => void }
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
@@ -1175,13 +1661,13 @@ function ScheduleUploadForm({ onUploadSuccess }: { onUploadSuccess: () => void }
     <form onSubmit={handleSubmit} style={{ background: '#FFFFFF', padding: '1.75rem', borderRadius: '1.25rem', marginBottom: '24px', border: '1px solid #E5E7EB', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
       <h3 style={{ margin: '0 0 12px 0', color: '#111827', fontSize: '18px', fontWeight: '800' }}>✏️ Add Custom Class to Schedule</h3>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '16px' }}>
-        <input placeholder="Course Code (e.g. CECS 323)" value={courseCode} onChange={e => setCourseCode(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
-        <input placeholder="Course Name (e.g. Database)" value={courseName} onChange={e => setCourseName(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
-        <input placeholder="Days (Mon,Wed)" value={days} onChange={e => setDays(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
-        <input placeholder="Start Time (09:30)" value={startTime} onChange={e => setStartTime(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
-        <input placeholder="End Time (10:45)" value={endTime} onChange={e => setEndTime(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
-        <input placeholder="Building (ECS)" value={building} onChange={e => setBuilding(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
-        <input placeholder="Room (311)" value={room} onChange={e => setRoom(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
+        <input placeholder="Course Code (e.g. CECS 323)" value={courseCode} onChange={(e) => setCourseCode(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
+        <input placeholder="Course Name (e.g. Database)" value={courseName} onChange={(e) => setCourseName(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
+        <input placeholder="Days (Mon,Wed)" value={days} onChange={(e) => setDays(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
+        <input placeholder="Start Time (09:30)" value={startTime} onChange={(e) => setStartTime(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
+        <input placeholder="End Time (10:45)" value={endTime} onChange={(e) => setEndTime(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
+        <input placeholder="Building (ECS)" value={building} onChange={(e) => setBuilding(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
+        <input placeholder="Room (311)" value={room} onChange={(e) => setRoom(e.target.value)} required style={{ padding: '12px 14px', borderRadius: '0.75rem', border: '1.5px solid #D1D5DB', fontSize: '14px', background: '#F9FAFB' }} />
       </div>
       <button type="submit" style={{ background: '#FFC72C', color: '#111827', padding: '12px 20px', border: 'none', borderRadius: '0.85rem', cursor: 'pointer', fontWeight: '800', fontSize: '14px', boxShadow: '0 2px 4px rgba(255,199,44,0.3)' }}>
         ➕ Save Class to Schedule
@@ -1219,6 +1705,7 @@ export default function App() {
   // Auth & Profile Modal Management
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [currentUserAccount, setCurrentUserAccount] = useState<UserAccount | null>(null);
+  const [currentSellerId, setCurrentSellerId] = useState<string>('');
 
   // Navigation & Form Toggle states
   const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'map' | 'indoor' | 'directory' | 'marketplace' | 'events' | 'study-groups' | 'rewards' | 'profile' | 'about'>('dashboard');
@@ -1258,6 +1745,9 @@ export default function App() {
 
       setToken(storedToken);
       setUser(parsed);
+      if (parsed.id) {
+        setCurrentSellerId(String(parsed.id).trim().toLowerCase());
+      }
       if (parsed.email && parsed.role) {
         setCurrentUserAccount({
           email: parsed.email,
@@ -1272,9 +1762,73 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    const syncUserNameFromStorage = () => {
+      try {
+        const storedUser = localStorage.getItem('sso_user');
+        if (!storedUser) return;
+        const parsed = JSON.parse(storedUser);
+        const nextName = parsed?.name || parsed?.username;
+        if (nextName) {
+          setUser((prev: any) => (prev ? { ...prev, name: nextName, username: nextName } : prev));
+          setCurrentUserAccount((prev) => (prev ? { ...prev, username: nextName } : prev));
+        }
+        if (parsed?.id) {
+          setCurrentSellerId(String(parsed.id).trim().toLowerCase());
+        }
+      } catch {}
+    };
+
+    window.addEventListener('csulb:user-updated', syncUserNameFromStorage);
+    window.addEventListener('storage', syncUserNameFromStorage);
+    return () => {
+      window.removeEventListener('csulb:user-updated', syncUserNameFromStorage);
+      window.removeEventListener('storage', syncUserNameFromStorage);
+    };
+  }, []);
+
   const activeSession = getActiveMarketplaceSession();
   const effectiveEmail = (user?.email || currentUserAccount?.email || activeSession?.email || '').trim().toLowerCase();
   const effectiveRole = (user?.role || currentUserAccount?.role || activeSession?.role || '').trim();
+
+  useEffect(() => {
+    const knownSellerIdMap: Record<string, string> = {
+      'nadhirah.michael-ho01@student.csulb.edu': 'ff47816c-a6e9-46af-a1ee-dbeb7890deb9',
+    };
+
+    if (user?.id && String(user.id).includes('-')) {
+      setCurrentSellerId(String(user.id).trim().toLowerCase());
+    } else if (effectiveEmail && knownSellerIdMap[effectiveEmail]) {
+      setCurrentSellerId(knownSellerIdMap[effectiveEmail]);
+    } else if (effectiveEmail) {
+      setCurrentSellerId(effectiveEmail);
+    }
+
+    if (!effectiveEmail) return;
+
+    fetch('/api/v1/profile', {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        'x-user-email': effectiveEmail,
+        ...(effectiveRole ? { 'x-user-role': effectiveRole } : {}),
+      },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((profileData) => {
+        const apiId =
+          profileData?.id ||
+          profileData?.user?.id ||
+          profileData?.sellerId ||
+          profileData?.userId;
+        if (apiId && String(apiId).includes('-')) {
+          setCurrentSellerId(String(apiId).trim().toLowerCase());
+        } else if (knownSellerIdMap[effectiveEmail]) {
+          setCurrentSellerId(knownSellerIdMap[effectiveEmail]);
+        }
+      })
+      .catch(() => {});
+  }, [effectiveEmail, effectiveRole, token, user?.id]);
+
   const [userProfile, setUserProfile] = useState<UserGamificationProfile>(
     rewardsEngine.getProfile(effectiveEmail || 'guest')
   );
@@ -1304,6 +1858,10 @@ export default function App() {
       rawUser.name && rawUser.name !== 'Updated Name'
         ? rawUser.name
         : rawUser.username || (email ? email.split('@')[0] : 'Student');
+
+    if (rawUser.id) {
+      setCurrentSellerId(String(rawUser.id).trim().toLowerCase());
+    }
 
     if (email) {
       const normalizedUser = {
@@ -1382,7 +1940,7 @@ export default function App() {
       const res = await fetch('/api/auth/mfa/verify-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail, challenge: mfaChallenge, code: mfaCodeInput })
+        body: JSON.stringify({ email: targetEmail, challenge: mfaChallenge, code: mfaCodeInput }),
       });
       const data = await res.json();
 
@@ -1413,12 +1971,13 @@ export default function App() {
     setRequiresEmailOtpInput(false);
     setMfaEmail('');
     setCurrentUserAccount(null);
+    setCurrentSellerId('');
     setShowAuthModal(false);
     setActiveChatListing(null);
   };
 
   const handleSyncSuccess = () => {
-    setScheduleRefreshKey(prev => prev + 1);
+    setScheduleRefreshKey((prev) => prev + 1);
     setShowManualForm(false);
     setShowOcrUploader(false);
     setShowIcsUploader(false);
@@ -1496,21 +2055,20 @@ export default function App() {
     alert(localRes.message);
   };
 
-  // Step 0: Render LoginPortal or Forgot Password View
   if (!token && !requiresMfaChoice && !requiresMFA && !requiresEmailOtpInput) {
     return (
-      <div style={{ 
+      <div style={{
         backgroundImage: `linear-gradient(rgba(0, 43, 73, 0.65), rgba(0, 43, 73, 0.85)), url(${campusBgImage})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
         backgroundAttachment: 'fixed',
-        minHeight: '100vh', 
-        display: 'flex', 
+        minHeight: '100vh',
+        display: 'flex',
         flexDirection: 'column',
-        alignItems: 'center', 
+        alignItems: 'center',
         justifyContent: 'center',
         padding: '20px',
-        fontFamily: 'system-ui, -apple-system, sans-serif'
+        fontFamily: 'system-ui, -apple-system, sans-serif',
       }}>
         {!showForgotPassword ? (
           <>
@@ -1532,7 +2090,7 @@ export default function App() {
                 fontWeight: '700',
                 fontSize: '14px',
                 cursor: 'pointer',
-                boxShadow: '0 4px 10px rgba(0,0,0,0.25)'
+                boxShadow: '0 4px 10px rgba(0,0,0,0.25)',
               }}
             >
               🔑 Forgot Password?
@@ -1557,7 +2115,7 @@ export default function App() {
                     const res = await fetch('/api/auth/forgot-password', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email: resetEmail })
+                      body: JSON.stringify({ email: resetEmail }),
                     });
                     const data = await res.json();
                     if (res.ok) {
@@ -1599,7 +2157,7 @@ export default function App() {
                     const res = await fetch('/api/auth/reset-password', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email: resetEmail, otp: resetOtp, newPassword: resetNewPassword })
+                      body: JSON.stringify({ email: resetEmail, otp: resetOtp, newPassword: resetNewPassword }),
                     });
                     const data = await res.json();
                     if (res.ok) {
@@ -1673,36 +2231,35 @@ export default function App() {
     );
   }
 
-  // Step 1: Choose Verification Method View
   if (!token && requiresMfaChoice) {
     return (
-      <div style={{ 
+      <div style={{
         backgroundImage: `linear-gradient(rgba(0, 43, 73, 0.65), rgba(0, 43, 73, 0.85)), url(${campusBgImage})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
         backgroundAttachment: 'fixed',
-        minHeight: '100vh', 
-        display: 'flex', 
+        minHeight: '100vh',
+        display: 'flex',
         flexDirection: 'column',
-        alignItems: 'center', 
+        alignItems: 'center',
         justifyContent: 'center',
         padding: '20px',
-        fontFamily: 'system-ui, -apple-system, sans-serif'
+        fontFamily: 'system-ui, -apple-system, sans-serif',
       }}>
         <div style={{ textAlign: 'center', marginBottom: '24px' }}>
           {logoImage && (
-            <div 
-              style={{ 
-                width: '80px', 
-                height: '80px', 
-                borderRadius: '50%', 
-                backgroundImage: `url(${logoImage})`, 
-                backgroundSize: 'cover', 
-                backgroundPosition: 'center', 
+            <div
+              style={{
+                width: '80px',
+                height: '80px',
+                borderRadius: '50%',
+                backgroundImage: `url(${logoImage})`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
                 border: '3px solid #FFC72C',
                 margin: '0 auto 12px auto',
-                boxShadow: '0 4px 10px rgba(0,0,0,0.3)'
-              }} 
+                boxShadow: '0 4px 10px rgba(0,0,0,0.3)',
+              }}
             />
           )}
           <h1 style={{ color: '#FFFFFF', fontSize: '26px', fontWeight: '900', margin: 0, textShadow: '0 2px 4px rgba(0,0,0,0.4)' }}>
@@ -1715,8 +2272,8 @@ export default function App() {
 
         <div style={{ width: '100%', maxWidth: '420px', background: '#FFFFFF', padding: '2.5rem', borderRadius: '1.25rem', boxShadow: '0 10px 25px rgba(0,0,0,0.2)', textAlign: 'center', border: '1px solid #E5E7EB' }}>
           <p style={{ color: '#4B5563', fontSize: '15px', marginBottom: '24px', lineHeight: '1.5' }}>Select how you would like to receive your verification code.</p>
-          
-          <button 
+
+          <button
             onClick={() => {
               setRequiresMfaChoice(false);
               setRequiresEmailOtpInput(true);
@@ -1726,13 +2283,13 @@ export default function App() {
             ✉️ Email Verification Code
           </button>
 
-          <button 
+          <button
             onClick={async () => {
               try {
                 const res = await fetch('/api/auth/mfa/choose-method', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ email: mfaEmail, challenge: mfaChoiceChallenge, method: 'totp' })
+                  body: JSON.stringify({ email: mfaEmail, challenge: mfaChoiceChallenge, method: 'totp' }),
                 });
                 const data = await res.json();
                 if (res.ok && data.requiresMFA) {
@@ -1764,20 +2321,19 @@ export default function App() {
     );
   }
 
-  // Conditional Rendering Screen: Direct Email OTP Flow
   if (requiresEmailOtpInput) {
     return (
-      <div style={{ 
+      <div style={{
         backgroundImage: `linear-gradient(rgba(0, 43, 73, 0.65), rgba(0, 43, 73, 0.85)), url(${campusBgImage})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
         backgroundAttachment: 'fixed',
-        minHeight: '100vh', 
-        display: 'flex', 
+        minHeight: '100vh',
+        display: 'flex',
         flexDirection: 'column',
-        alignItems: 'center', 
+        alignItems: 'center',
         justifyContent: 'center',
-        padding: '20px'
+        padding: '20px',
       }}>
         <div style={{ width: '100%', maxWidth: '420px', position: 'relative' }}>
           <button
@@ -1790,21 +2346,20 @@ export default function App() {
             ← Back to Verification Methods
           </button>
 
-          <LoginWith2FA 
+          <LoginWith2FA
             initialEmail={mfaEmail}
             autoSendOtp={Boolean(mfaEmail)}
             onLoginSuccess={(data) => {
               syncAuthenticatedUser(data, data?.user?.email || mfaEmail);
               setRequiresEmailOtpInput(false);
               setRequiresMfaChoice(false);
-            }} 
+            }}
           />
         </div>
       </div>
     );
   }
 
-  // Conditional Rendering Screen: TOTP Authenticator Challenge Prompt View
   if (requiresMFA) {
     return (
       <div style={{ maxWidth: '420px', margin: '80px auto', padding: '2.5rem', background: '#FFFFFF', borderRadius: '1.25rem', boxShadow: '0 10px 25px rgba(0,0,0,0.06)', fontFamily: 'system-ui, sans-serif', border: '1px solid #E5E7EB' }}>
@@ -1813,7 +2368,7 @@ export default function App() {
         <form onSubmit={handleVerifyLoginMFA}>
           <input
             value={mfaCodeInput}
-            onChange={e => setMfaCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            onChange={(e) => setMfaCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
             placeholder="123456"
             maxLength={6}
             autoFocus
@@ -1828,21 +2383,19 @@ export default function App() {
     );
   }
 
-  // Conditional Rendering Screen: Initial MFA Setup (QR Code Scanning) View
   if (token && requiresMFASetup) {
     return (
-      <MFASetup 
-        token={token} 
+      <MFASetup
+        token={token}
         onSetupSuccess={(newToken) => {
           localStorage.setItem('sso_token', newToken);
           setToken(newToken);
           setRequiresMFASetup(false);
-        }} 
+        }}
       />
     );
   }
 
-  // Active Seller Chat Modal View
   if (activeChatListing) {
     if (!effectiveEmail || !effectiveRole) {
       return (
@@ -1871,42 +2424,41 @@ export default function App() {
     );
   }
 
-  // Conditional Rendering: Main Dashboard & Tab Views
   return (
-    <div style={{ 
+    <div style={{
       backgroundImage: `linear-gradient(rgba(247, 247, 245, 0.40), rgba(247, 247, 245, 0.90)), url(${campusBgImage})`,
       backgroundSize: 'cover',
       backgroundPosition: 'center',
       backgroundAttachment: 'fixed',
-      minHeight: '100vh', 
-      padding: '24px 20px 100px 20px', 
-      fontFamily: 'system-ui, -apple-system, sans-serif', 
-      maxWidth: '1200px', 
-      margin: '0 auto', 
-      color: '#111827', 
-      boxSizing: 'border-box' 
+      minHeight: '100vh',
+      padding: '24px 20px 100px 20px',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      maxWidth: '1200px',
+      margin: '0 auto',
+      color: '#111827',
+      boxSizing: 'border-box',
     }}>
-      <div style={{ 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
-        marginBottom: '24px', 
-        borderBottom: '2px solid #E5E7EB', 
-        paddingBottom: '18px' 
+      <div style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: '24px',
+        borderBottom: '2px solid #E5E7EB',
+        paddingBottom: '18px',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-          <div 
-            style={{ 
-              width: '64px', 
-              height: '64px', 
-              borderRadius: '50%', 
-              backgroundImage: logoImage ? `url(${logoImage})` : undefined, 
-              backgroundSize: 'cover', 
-              backgroundPosition: 'center', 
+          <div
+            style={{
+              width: '64px',
+              height: '64px',
+              borderRadius: '50%',
+              backgroundImage: logoImage ? `url(${logoImage})` : undefined,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
               border: '2.5px solid #FFC72C',
               flexShrink: 0,
-              boxShadow: '0 2px 4px rgba(0,0,0,0.06)'
-            }} 
+              boxShadow: '0 2px 4px rgba(0,0,0,0.06)',
+            }}
           />
           <div>
             <h1 style={{ margin: 0, color: '#111827', fontSize: '24px', fontWeight: '900', letterSpacing: '-0.5px' }}>CSULB Campus Resource Finder</h1>
@@ -1917,28 +2469,28 @@ export default function App() {
         </div>
 
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button 
+          <button
             onClick={() => setShowAuthModal(true)}
             style={{ padding: '10px 16px', background: '#334151', color: '#F8FAFC', border: '1px solid #475569', borderRadius: '0.75rem', cursor: 'pointer', fontWeight: '700', fontSize: '13px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}
           >
             {currentUserAccount ? `👤 ${currentUserAccount.username} (${currentUserAccount.role})` : '🔐 Account & Profile'}
           </button>
 
-          <button 
+          <button
             onClick={() => { setShowOcrUploader(!showOcrUploader); setShowIcsUploader(false); setShowManualForm(false); }}
             style={{ padding: '10px 16px', background: '#141414', color: '#FFC72C', border: 'none', borderRadius: '0.75rem', cursor: 'pointer', fontWeight: '800', fontSize: '13px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}
           >
             {showOcrUploader ? 'Close OCR' : '📷 OCR'}
           </button>
 
-          <button 
+          <button
             onClick={() => { setShowIcsUploader(!showIcsUploader); setShowOcrUploader(false); setShowManualForm(false); }}
             style={{ padding: '10px 16px', background: '#141414', color: '#FFC72C', border: 'none', borderRadius: '0.75rem', cursor: 'pointer', fontWeight: '800', fontSize: '13px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}
           >
             {showIcsUploader ? 'Close .ics' : '📅 .ics'}
           </button>
 
-          <button 
+          <button
             onClick={() => { setShowManualForm(!showManualForm); setShowOcrUploader(false); setShowIcsUploader(false); }}
             style={{ padding: '10px 16px', background: '#374151', color: '#ffffff', border: 'none', borderRadius: '0.75rem', cursor: 'pointer', fontWeight: '800', fontSize: '13px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}
           >
@@ -1960,7 +2512,7 @@ export default function App() {
             </button>
           )}
 
-          <button 
+          <button
             onClick={handleLogout}
             style={{ padding: '10px 16px', background: '#DC2626', color: '#ffffff', border: 'none', borderRadius: '0.75rem', cursor: 'pointer', fontWeight: '800', fontSize: '13px', boxShadow: '0 2px 4px rgba(220,38,38,0.2)' }}
           >
@@ -1975,77 +2527,51 @@ export default function App() {
 
       {/* Navigation Tabs Bar */}
       <div style={{ display: 'flex', gap: '12px', marginBottom: '24px', flexWrap: 'wrap' }}>
-        <button 
-          onClick={() => setActiveTab('dashboard')}
-          style={{ padding: '10px 18px', background: activeTab === 'dashboard' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'dashboard' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('dashboard')} style={{ padding: '10px 18px', background: activeTab === 'dashboard' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'dashboard' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           📊 Dashboard
         </button>
-        <button 
-          onClick={() => setActiveTab('schedule')}
-          style={{ padding: '10px 18px', background: activeTab === 'schedule' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'schedule' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('schedule')} style={{ padding: '10px 18px', background: activeTab === 'schedule' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'schedule' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           📅 Schedule
         </button>
-        <button 
-          onClick={() => setActiveTab('map')}
-          style={{ padding: '10px 18px', background: activeTab === 'map' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'map' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('map')} style={{ padding: '10px 18px', background: activeTab === 'map' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'map' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🗺️ Campus Map
         </button>
-        <button 
-          onClick={() => setActiveTab('indoor')}
-          style={{ padding: '10px 18px', background: activeTab === 'indoor' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'indoor' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('indoor')} style={{ padding: '10px 18px', background: activeTab === 'indoor' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'indoor' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🏢 Indoor Navigator
         </button>
-        <button 
-          onClick={() => setActiveTab('directory')}
-          style={{ padding: '10px 18px', background: activeTab === 'directory' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'directory' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('directory')} style={{ padding: '10px 18px', background: activeTab === 'directory' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'directory' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🤝 Basic Needs
         </button>
-        <button 
-          onClick={() => setActiveTab('marketplace')}
-          style={{ padding: '10px 18px', background: activeTab === 'marketplace' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'marketplace' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('marketplace')} style={{ padding: '10px 18px', background: activeTab === 'marketplace' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'marketplace' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🛍️ Marketplace
         </button>
-        <button 
-          onClick={() => setActiveTab('events')}
-          style={{ padding: '10px 18px', background: activeTab === 'events' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'events' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('events')} style={{ padding: '10px 18px', background: activeTab === 'events' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'events' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🎉 Events & Clubs
         </button>
-        <button 
-          onClick={() => setActiveTab('study-groups')}
-          style={{ padding: '10px 18px', background: activeTab === 'study-groups' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'study-groups' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('study-groups')} style={{ padding: '10px 18px', background: activeTab === 'study-groups' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'study-groups' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           📚 Study Groups
         </button>
-        <button 
-          onClick={() => setActiveTab('rewards')}
-          style={{ padding: '10px 18px', background: activeTab === 'rewards' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'rewards' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('rewards')} style={{ padding: '10px 18px', background: activeTab === 'rewards' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'rewards' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🏆 Rewards ({userProfile.points} PTS)
         </button>
-        <button 
-          onClick={() => setActiveTab('profile')}
-          style={{ padding: '10px 18px', background: activeTab === 'profile' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'profile' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('profile')} style={{ padding: '10px 18px', background: activeTab === 'profile' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'profile' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           👤 Profile
         </button>
-        <button 
-          onClick={() => setActiveTab('about')}
-          style={{ padding: '10px 18px', background: activeTab === 'about' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'about' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}
-        >
+        <button onClick={() => setActiveTab('about')} style={{ padding: '10px 18px', background: activeTab === 'about' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'about' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           ℹ️ About
         </button>
       </div>
 
       {/* Render Active Tab Content */}
       <div style={{ background: '#FFFFFF', padding: '2rem', borderRadius: '1.25rem', border: '1px solid #E5E7EB', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
-        {activeTab === 'dashboard' && <PersonalDashboard />}
+        {activeTab === 'dashboard' && (
+          <PersonalDashboard
+            onNameUpdated={(newName: string) => {
+              setUser((prev: any) => (prev ? { ...prev, name: newName, username: newName } : prev));
+              setCurrentUserAccount((prev) => (prev ? { ...prev, username: newName } : prev));
+            }}
+          />
+        )}
         {activeTab === 'schedule' && <ScheduleViewer key={scheduleRefreshKey} />}
         {activeTab === 'map' && <CampusMap />}
         {activeTab === 'indoor' && <IndoorNavigator />}
@@ -2064,6 +2590,7 @@ export default function App() {
               refreshKey={marketplaceRefreshKey}
               currentUserEmail={effectiveEmail}
               currentUserRole={effectiveRole}
+              currentSellerId={currentSellerId}
               onOpenChat={handleOpenChat}
             />
           </>
@@ -2079,21 +2606,25 @@ export default function App() {
             currentUserEmail={effectiveEmail || 'student@student.csulb.edu'}
             onJoinedOrCreated={handleRsvpUpdated}
           />
-      )}
+        )}
         {activeTab === 'rewards' && (
           <RewardsShopView profile={userProfile} onCheckout={handleCheckoutItem} />
         )}
-        {activeTab === 'profile' && <ProfilePage onUpdate={(updated) => {
-          setUser((prev: any) => {
-            const updatedUser = { ...prev, name: updated.name };
-            localStorage.setItem('sso_user', JSON.stringify(updatedUser));
-            return updatedUser;
-          });
-        }} />}
+        {activeTab === 'profile' && (
+          <ProfilePage
+            onUpdate={(updated) => {
+              setUser((prev: any) => {
+                const updatedUser = { ...prev, name: updated.name, username: updated.name };
+                localStorage.setItem('sso_user', JSON.stringify(updatedUser));
+                return updatedUser;
+              });
+              setCurrentUserAccount((prev) => (prev ? { ...prev, username: updated.name } : prev));
+            }}
+          />
+        )}
         {activeTab === 'about' && <AboutPage />}
       </div>
 
-      {/* Modal View for Auth & Profile Manager */}
       {showAuthModal && (
         <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
           <AuthAndProfileModal
@@ -2125,3 +2656,5 @@ export default function App() {
     </div>
   );
 }
+
+// Carpool the user profile and points update logic into a separate function for clarity

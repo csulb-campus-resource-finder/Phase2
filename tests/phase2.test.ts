@@ -1,8 +1,9 @@
 import request from 'supertest';
 import express from 'express';
-import { MarketplaceService } from '../src/marketplace/marketplaceService.js';
-import { RewardsEngine } from '../src/gamification/rewardsEngine.js';
-import { EventsAndClubsService } from '../src/events/eventsService.js';
+import { describe, expect, test } from '@jest/globals';
+import { MarketplaceService } from '../src/phase2/marketplace/marketplaceService.js';
+import { RewardsEngine } from '../src/phase2/gamification/rewardsEngine.js';
+import { EventsAndClubsService } from '../src/phase2/events/eventsService.js';
 
 // Initialize a dedicated test Express application mirroring main server routes
 const app = express();

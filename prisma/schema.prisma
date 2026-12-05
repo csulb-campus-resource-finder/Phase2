@@ -12,6 +12,12 @@ enum StudyMode {
   HYBRID
 }
 
+enum ListingStatus {
+  ACTIVE
+  PENDING
+  SOLD
+}
+
 model User {
   id               String             @id
   email            String             @unique
@@ -33,6 +39,18 @@ model SafeMeetupZone {
   items       MarketplaceItem[]
 }
 
+model MarketplaceListing {
+  id          Int      @id @default(autoincrement())
+  sellerEmail String   @map("seller_email")
+  title       String
+  description String?
+  price       Decimal  @db.Decimal(10, 2)
+  imageData   String?  @map("image_data")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("marketplace_listings")
+}
+
 model MarketplaceItem {
   id               String         @id @default(uuid())
   sellerId         String
@@ -42,6 +60,7 @@ model MarketplaceItem {
   category         String
   imageUrl         String
   safeMeetupZoneId String
+  status           ListingStatus  @default(ACTIVE)
   createdAt        DateTime       @default(now())
   safeMeetupZone   SafeMeetupZone @relation(fields: [safeMeetupZoneId], references: [id])
   seller           User           @relation(fields: [sellerId], references: [id])
@@ -111,4 +130,187 @@ model StudyGroupMember {
 
   @@unique([studyGroupId, userId])
   @@index([userId])
+}
+
+model Club {
+  id           String                 @id @default(cuid())
+  name         String
+  description  String
+  category     String
+  discordUrl   String?
+  isActive     Boolean                @default(true)
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  members      ClubMember[]
+  events       ClubEvent[]
+  linkReports  BrokenClubLinkReport[]
+}
+
+model ClubMember {
+  id        String   @id @default(cuid())
+  clubId    String
+  userId    String
+  role      String   @default("MEMBER")
+  joinedAt  DateTime @default(now())
+  club      Club     @relation(fields: [clubId], references: [id], onDelete: Cascade)
+
+  @@unique([clubId, userId])
+}
+
+model ClubEvent {
+  id        String   @id @default(cuid())
+  clubId    String
+  title     String
+  startsAt  DateTime
+  location  String
+  club      Club     @relation(fields: [clubId], references: [id], onDelete: Cascade)
+}
+
+model BrokenClubLinkReport {
+  id        String   @id @default(cuid())
+  clubId    String
+  linkUrl   String
+  reason    String
+  createdAt DateTime @default(now())
+  club      Club     @relation(fields: [clubId], references: [id], onDelete: Cascade)
+}
+
+model CarpoolPost {
+  id             String               @id @default(cuid())
+  userId         String
+  displayName    String
+  role           String               // "DRIVER" | "RIDER"
+  originArea     String
+  destination    String
+  departureDate  String
+  departureTime  String
+  availableSeats Int                  @default(1)
+  savedAlert     Boolean              @default(false)
+  createdAt      DateTime             @default(now())
+  requests       CarpoolMatchRequest[]
+}
+
+model CarpoolMatchRequest {
+  requestId     String            @id @default(cuid())
+  postId        String
+  requesterId   String
+  requesterName String
+  status        String            @default("PENDING") // "PENDING" | "ACCEPTED" | "DECLINED" | "CANCELLED"
+  updatedAt     DateTime          @updatedAt
+  post          CarpoolPost       @relation(fields: [postId], references: [id], onDelete: Cascade)
+  messages      CarpoolMessage[]
+}
+
+model CarpoolMessage {
+  id         String              @id @default(cuid())
+  requestId  String
+  senderId   String
+  text       String
+  createdAt  DateTime            @default(now())
+  request    CarpoolMatchRequest @relation(fields: [requestId], references: [requestId], onDelete: Cascade)
+}
+
+model SqlUser {
+  id             String    @id
+  email          String    @unique
+  name           String
+  role           String    @default("student")
+  mfaEnabled     Boolean   @default(false) @map("mfa_enabled")
+  mfaSecret      String?   @map("mfa_secret")
+  pendingSecret  String?   @map("pending_secret")
+  mfaType        String?   @map("mfa_type")
+  smsCode        String?   @map("sms_code")
+  smsCodeExpires DateTime? @map("sms_code_expires")
+  phoneNumber    String?   @map("phone_number")
+  passwordHash   String?   @map("password_hash")
+  major          String?   @default("Computer Science")
+  standing       String?   @default("Undergraduate (Senior)")
+  bio            String?   @default("CSULB student building tools for the Beach community.")
+  profilePicture String?   @map("profile_picture")
+  githubUrl      String?   @map("github_url")
+  linkedinUrl    String?   @map("linkedin_url")
+
+  @@map("users")
+}
+
+model CampusAccount {
+  id        Int      @id @default(autoincrement())
+  email     String   @unique
+  username  String
+  password  String
+  role      String   @default("Student Buyer")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("campus_accounts")
+}
+
+model CachedCourse {
+  id         Int      @id @default(autoincrement())
+  courseCode String   @unique @map("course_code")
+  courseName String   @map("course_name")
+  days       String[]
+  startTime  String   @map("start_time")
+  endTime    String   @map("end_time")
+  building   String
+  room       String
+  semester   String?  @default("Fall 2026")
+  updatedAt  DateTime @default(now()) @map("updated_at")
+
+  @@map("cached_courses")
+}
+
+model StudentEnrollment {
+  id                Int      @id @default(autoincrement())
+  studentIdentifier String   @map("student_identifier")
+  courseCode        String   @map("course_code")
+  courseName        String?  @map("course_name")
+  days              String[]
+  startTime         String?  @map("start_time")
+  endTime           String?  @map("end_time")
+  building          String?
+  room              String?
+
+  @@unique([studentIdentifier, courseCode])
+  @@map("student_enrollments")
+}
+
+model UserSchedule {
+  id         Int      @id @default(autoincrement())
+  userId     String   @map("user_id")
+  courseCode String   @map("course_code")
+  courseName String?  @map("course_name")
+  days       String[]
+  startTime  String?  @map("start_time")
+  endTime    String?  @map("end_time")
+  building   String?
+  room       String?
+  color      String?  @default("#002B49")
+  timeWindow String?  @map("time_window")
+  location   String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, courseCode])
+  @@map("user_schedules")
+}
+
+model MarketplaceChat {
+  id          Int                      @id @default(autoincrement())
+  listingId   Int                      @map("listing_id")
+  buyerEmail  String                   @map("buyer_email")
+  sellerEmail String                   @map("seller_email")
+  createdAt   DateTime                 @default(now()) @map("created_at")
+  messages    MarketplaceChatMessage[]
+
+  @@map("marketplace_chats")
+}
+
+model MarketplaceChatMessage {
+  id          Int              @id @default(autoincrement())
+  chatId      Int?             @map("chat_id")
+  senderEmail String           @map("sender_email")
+  messageText String           @map("message_text")
+  sentAt      DateTime         @default(now()) @map("sent_at")
+  chat        MarketplaceChat? @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@map("marketplace_messages")
 }

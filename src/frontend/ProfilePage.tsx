@@ -44,27 +44,93 @@ export function ProfilePage({ onUpdate }: ProfilePageProps) {
   const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
   const [changingPassword, setChangingPassword] = useState<boolean>(false);
 
-  // Fetch user profile data on component mount
+  // Fetch user profile data on component mount without clobbering a newer local name
   useEffect(() => {
+    let isActive = true;
+
     const fetchProfile = async () => {
+      let localName = '';
+      try {
+        const storedUser = localStorage.getItem('sso_user');
+        if (storedUser) {
+          const parsed = JSON.parse(storedUser);
+          localName = (parsed?.name || parsed?.username || '').trim();
+        }
+      } catch {}
+
       try {
         const token = localStorage.getItem('sso_token');
         const res = await fetch('/api/v1/profile', {
           headers: { 'Authorization': `Bearer ${token}` }
         });
 
+        if (!isActive) return;
+
+        let latestLocalName = localName;
+        try {
+          const latestStored = localStorage.getItem('sso_user');
+          if (latestStored) {
+            const parsedLatest = JSON.parse(latestStored);
+            const candidate = (parsedLatest?.name || parsedLatest?.username || '').trim();
+            if (candidate) latestLocalName = candidate;
+          }
+        } catch {}
+
         if (res.ok) {
           const data = await res.json();
-          setProfile(prev => ({ ...prev, ...data }));
+          setProfile(prev => ({
+            ...prev,
+            ...data,
+            name: latestLocalName || data?.name || prev.name,
+          }));
+        } else if (latestLocalName) {
+          setProfile(prev => ({ ...prev, name: latestLocalName }));
         }
       } catch (err) {
         console.error('Error fetching profile:', err);
+        if (isActive && localName) {
+          setProfile(prev => ({ ...prev, name: localName }));
+        }
       } finally {
-        setLoading(false);
+        if (isActive) {
+          setLoading(false);
+        }
       }
     };
 
     fetchProfile();
+
+    return () => {
+      isActive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const syncFromUserUpdate = (event: Event) => {
+      try {
+        const customEvent = event as CustomEvent;
+        const detailName = customEvent?.detail?.name || customEvent?.detail?.username;
+        if (detailName) {
+          setProfile(prev => ({ ...prev, name: detailName }));
+          return;
+        }
+        const storedUser = localStorage.getItem('sso_user');
+        if (storedUser) {
+          const parsed = JSON.parse(storedUser);
+          const nextName = parsed?.name || parsed?.username;
+          if (nextName) {
+            setProfile(prev => ({ ...prev, name: nextName }));
+          }
+        }
+      } catch {}
+    };
+
+    window.addEventListener('csulb:user-updated', syncFromUserUpdate);
+    window.addEventListener('storage', syncFromUserUpdate);
+    return () => {
+      window.removeEventListener('csulb:user-updated', syncFromUserUpdate);
+      window.removeEventListener('storage', syncFromUserUpdate);
+    };
   }, []);
 
   // Handle standard input changes
@@ -143,7 +209,6 @@ export function ProfilePage({ onUpdate }: ProfilePageProps) {
     }
   };
 
-  // Handle password change submission
   // Handle password change submission
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -1,4 +1,4 @@
-import { db } from './src/backend/db';
+import { db } from './src/phase1/backend/db';
 
 async function runDatabaseTest() {
   const client = await db.connect();

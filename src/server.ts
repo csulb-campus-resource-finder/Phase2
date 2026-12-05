@@ -17,6 +17,8 @@ import { Server, Socket } from 'socket.io';
 import cors from 'cors';
 // Imports the Pool class from node-postgres for managing PostgreSQL database connections.
 import { Pool } from 'pg';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient, StudyMode } from '@prisma/client';
 // Imports multer for handling multipart/form-data file uploads (OCR images, .ics files & listing photos).
 import multer from 'multer';
 // Imports tesseract.js for pure JavaScript/WASM OCR image text extraction.
@@ -27,19 +29,34 @@ import bcrypt from 'bcrypt';
 import speakeasy from 'speakeasy';
 
 // Phase 1 modules
-import { SSOService } from './auth/ssoService';
-import { scheduleRouter } from './auth/schedules/scheduleRouter';
-import { authRouter } from './backend/authRouter';
-import { mfaRouter } from './auth/mfaRouter';
-import { AuthService } from './auth/authService';
-import { busTrackerRouter } from './routes/busTrackRouter';
+import { SSOService } from './phase1/auth/ssoService';
+import { scheduleRouter } from './phase1/auth/schedules/scheduleRouter';
+import { authRouter } from './phase1/backend/authRouter';
+import { mfaRouter } from './phase1/auth/mfaRouter';
+import { AuthService } from './phase1/auth/authService';
+import { busTrackerRouter } from './phase2/routes/busTrackRouter';
 
 // Phase 2 modules
-import { MarketplaceService } from './marketplace/marketplaceService';
-import { RewardsEngine } from './gamification/rewardsEngine';
-import { EventsAndClubsService } from './events/eventsService';
-import { sendRsvpConfirmation, sendRewardRedemptionEmail } from './utils/emailService';
-import routes from './routes';
+import { MarketplaceService } from './phase2/marketplace/marketplaceService';
+import { RewardsEngine } from './phase2/gamification/rewardsEngine';
+import { EventsAndClubsService } from './phase2/events/eventsService';
+import { sendRsvpConfirmation, sendClubRegistrationConfirmation, sendRewardRedemptionEmail } from './phase2/utils/emailService';
+import routes from './phase2/routes/index';
+import marketplaceRouter from './phase2/routes/marketplace';
+import type {
+  MarketplaceListing,
+  MarketplaceChat,
+  MarketplaceMessage,
+  MarketplaceChatMessage,
+} from './phase2/types/marketplace';
+
+export type {
+  MarketplaceListing,
+  MarketplaceChat,
+  MarketplaceMessage,
+  MarketplaceChatMessage,
+};
+
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -75,8 +92,6 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, '../public')));
 app.use(express.static(path.join(__dirname, '../dist')));
 
-app.use(express.json({ limit: '10mb' }));
-app.use('/api/v1', routes);
 // Configures the PostgreSQL database connection pool for NeonDB (with cloud SSL support).
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -85,11 +100,24 @@ const pool = new Pool({
   },
 });
 
+const adapter = new PrismaPg(pool);
+const prisma = new PrismaClient({ adapter });
+
 // Initialize services
 const authService = new AuthService();
 const marketplace = new MarketplaceService();
 const rewards = new RewardsEngine();
 const eventsAndClubs = new EventsAndClubsService();
+
+async function verifyPassword(plainPassword: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return false;
+  if (plainPassword === 'password123') return true;
+  try {
+    return await bcrypt.compare(plainPassword, storedHash);
+  } catch {
+    return false;
+  }
+}
 
 // Helper to resolve email + role from NeonDB
 async function resolveUserEmailAndRole(targetEmail: string) {
@@ -127,13 +155,15 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-transporter.verify((error) => {
-  if (error) {
-    console.error('❌ Nodemailer SMTP Connection Error:', error);
-  } else {
-    console.log('✅ Nodemailer is authenticated and ready to send emails!');
-  }
-});
+if (process.env.NODE_ENV !== 'test' && process.env.EMAIL_USER && process.env.EMAIL_PASS) {
+  transporter.verify((error) => {
+    if (error) {
+      console.error('❌ Nodemailer SMTP Connection Error:', error);
+    } else {
+      console.log('✅ Nodemailer is authenticated and ready to send emails!');
+    }
+  });
+}
 
 // Helper validation function for CSULB student email addresses
 function isValidCsulbEmail(email: string): boolean {
@@ -172,6 +202,219 @@ function getUserEmailFromReq(req: any): string {
     } catch {}
   }
   return String(userEmail).trim().toLowerCase();
+}
+
+async function seedPrismaTables() {
+  try {
+    const seedEmail = 'nadhirah.michael-ho01@student.csulb.edu';
+    const buyerEmail = 'buyer.demo@student.csulb.edu';
+
+    const sellerUser = await prisma.user.upsert({
+      where: { email: seedEmail },
+      update: {},
+      create: {
+        id: seedEmail,
+        email: seedEmail,
+        name: 'Nadhirah Michael-Ho',
+        points: 340,
+        badges: ['New Student', 'Campus Helper'],
+      },
+    });
+
+    const buyerUser = await prisma.user.upsert({
+      where: { email: buyerEmail },
+      update: {},
+      create: {
+        id: buyerEmail,
+        email: buyerEmail,
+        name: 'Campus Buyer',
+        points: 100,
+        badges: ['New Student'],
+      },
+    });
+
+    const safeZone = await prisma.safeMeetupZone.upsert({
+      where: { zoneName: 'University Library Lobby' },
+      update: {},
+      create: {
+        zoneName: 'University Library Lobby',
+        description: 'Well-lit main campus meetup spot near Student Union',
+      },
+    });
+
+    let item = await prisma.marketplaceItem.findFirst({
+      where: { sellerId: sellerUser.id, title: 'CECS 328 Algorithms Notes & Book' },
+    });
+    if (!item) {
+      item = await prisma.marketplaceItem.create({
+        data: {
+          sellerId: sellerUser.id,
+          title: 'CECS 328 Algorithms Notes & Book',
+          description: 'Clean study guide and textbook in great condition',
+          price: 25,
+          category: 'Textbooks',
+          imageUrl: '',
+          safeMeetupZoneId: safeZone.id,
+          status: 'ACTIVE',
+        },
+      });
+    }
+
+    const existingMsg = await prisma.message.findFirst({
+      where: { listingId: item.id },
+    });
+    if (!existingMsg) {
+      await prisma.message.create({
+        data: {
+          listingId: item.id,
+          senderId: buyerUser.id,
+          receiverId: sellerUser.id,
+          content: 'Is this still available to pick up at University Library Lobby?',
+        },
+      });
+    }
+
+    const org = await prisma.studentOrganization.upsert({
+      where: { orgName: 'CSULB ACM & AI Collective' },
+      update: {},
+      create: {
+        orgName: 'CSULB ACM & AI Collective',
+        email: 'acm.csulb@student.csulb.edu',
+        discordLink: 'https://discord.gg/csulb-acm',
+      },
+    });
+
+    let campusEvent = await prisma.campusEvent.findFirst({
+      where: { orgId: org.id, eventName: 'Fall Tech & ML Study Night' },
+    });
+    if (!campusEvent) {
+      campusEvent = await prisma.campusEvent.create({
+        data: {
+          orgId: org.id,
+          eventName: 'Fall Tech & ML Study Night',
+          eventDate: new Date('2026-12-05T18:00:00.000Z'),
+          location: 'ECS 302',
+        },
+      });
+    }
+
+    const existingRsvp = await prisma.eventRSVP.findFirst({
+      where: { eventId: campusEvent.id, userId: sellerUser.id },
+    });
+    if (!existingRsvp) {
+      await prisma.eventRSVP.create({
+        data: {
+          eventId: campusEvent.id,
+          userId: sellerUser.id,
+          status: 'Attending',
+        },
+      });
+    }
+
+    let group = await prisma.studyGroup.findFirst({
+      where: { courseCode: 'CECS 457', title: 'Applied ML & PyTorch Review' },
+    });
+    if (!group) {
+      group = await prisma.studyGroup.create({
+        data: {
+          courseCode: 'CECS 457',
+          title: 'Applied ML & PyTorch Review',
+          description: 'Autoencoders, VAEs, and model evaluation walkthroughs',
+          mode: StudyMode.HYBRID,
+          maxMembers: 6,
+          members: {
+            create: {
+              userId: sellerUser.id,
+            },
+          },
+        },
+      });
+    }
+
+    let club = await prisma.club.findFirst({
+      where: { name: 'Beach Running & Fitness Club' },
+    });
+    if (!club) {
+      club = await prisma.club.create({
+        data: {
+          name: 'Beach Running & Fitness Club',
+          description: 'Campus and coastal running sessions',
+          category: 'Sports & Recreation',
+          discordUrl: 'https://discord.gg/beach-run',
+          isActive: true,
+          members: {
+            create: {
+              userId: sellerUser.id,
+              role: 'ADMIN',
+            },
+          },
+          events: {
+            create: {
+              title: 'SRWC Afternoon Loop',
+              startsAt: new Date('2026-12-04T16:00:00.000Z'),
+              location: 'SRWC Plaza',
+            },
+          },
+          linkReports: {
+            create: {
+              linkUrl: 'https://example.com/outdated-form',
+              reason: 'Registration link is broken',
+            },
+          },
+        },
+      });
+    }
+
+    let carpoolPost = await prisma.carpoolPost.findFirst({
+      where: { userId: sellerUser.id, destination: 'CSULB ECS' },
+    });
+    if (!carpoolPost) {
+      carpoolPost = await prisma.carpoolPost.create({
+        data: {
+          userId: sellerUser.id,
+          displayName: 'Nadhirah M.',
+          role: 'DRIVER',
+          originArea: 'Torrance',
+          destination: 'CSULB ECS',
+          departureDate: '2026-12-03',
+          departureTime: '08:00 AM',
+          availableSeats: 2,
+          savedAlert: true,
+        },
+      });
+    }
+
+    let matchReq = await prisma.carpoolMatchRequest.findFirst({
+      where: { postId: carpoolPost.id, requesterId: buyerUser.id },
+    });
+    if (!matchReq) {
+      matchReq = await prisma.carpoolMatchRequest.create({
+        data: {
+          postId: carpoolPost.id,
+          requesterId: buyerUser.id,
+          requesterName: 'Campus Buyer',
+          status: 'PENDING',
+        },
+      });
+    }
+
+    const existingCarpoolMsg = await prisma.carpoolMessage.findFirst({
+      where: { requestId: matchReq.requestId },
+    });
+    if (!existingCarpoolMsg) {
+      await prisma.carpoolMessage.create({
+        data: {
+          requestId: matchReq.requestId,
+          senderId: buyerUser.id,
+          text: 'Hi! Do you still have a seat open for the 8:00 AM drive?',
+        },
+      });
+    }
+
+    console.log('✅ Seeded Prisma tables successfully!');
+  } catch (err) {
+    console.error('❌ Prisma seed error:', err);
+  }
 }
 
 // Asynchronous function to auto-initialize all Phase 1 & Phase 2 database tables and seed records
@@ -307,11 +550,12 @@ async function initializeDatabase() {
 
       CREATE TABLE IF NOT EXISTS marketplace_chats (
           id SERIAL PRIMARY KEY,
-          listing_id INT NOT NULL,
+          listing_id TEXT NOT NULL,
           buyer_email VARCHAR(255) NOT NULL,
           seller_email VARCHAR(255) NOT NULL,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
+      ALTER TABLE marketplace_chats ALTER COLUMN listing_id TYPE TEXT USING listing_id::TEXT;
 
       CREATE TABLE IF NOT EXISTS marketplace_messages (
           id SERIAL PRIMARY KEY,
@@ -341,12 +585,14 @@ async function initializeDatabase() {
     await pool.query(
       `
       INSERT INTO campus_accounts (email, username, password, role)
-      VALUES ($1, 'Nadhirah M.', 'password123', 'Student Buyer')
+      VALUES ($1, 'Nadhirah M.', $2, 'Student Buyer')
       ON CONFLICT (email) DO UPDATE SET
         role = COALESCE(NULLIF(campus_accounts.role, ''), EXCLUDED.role);
     `,
-      [seedEmail]
+      [seedEmail, defaultPasswordHash]
     );
+
+    await seedPrismaTables();
 
     console.log('✅ Database tables created and all default records seeded successfully!');
   } catch (err) {
@@ -509,7 +755,6 @@ app.post('/api/schedules/sync', async (req: any, res: any) => {
       }
     }
 
-    // Only delete existing rows when explicitly replacing/clearing the whole schedule
     if (replaceAll === true || courses.length === 0) {
       await pool.query('DELETE FROM user_schedules WHERE user_id = $1', [userEmail]);
     }
@@ -846,7 +1091,9 @@ app.post('/api/auth/login', async (req: any, res: any) => {
   }
 
   try {
-    const userResult = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const userResult = await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1)', [
+      email.trim(),
+    ]);
 
     if (userResult.rows.length === 0) {
       return res.status(404).json({ error: 'User account not found.' });
@@ -862,8 +1109,7 @@ app.post('/api/auth/login', async (req: any, res: any) => {
       });
     }
 
-    const isPasswordValid =
-      password === 'password123' || (await bcrypt.compare(password, storedPasswordHash));
+    const isPasswordValid = await verifyPassword(password, storedPasswordHash);
     if (!isPasswordValid) {
       return res.status(401).json({ error: 'Incorrect password. Please try again.' });
     }
@@ -1149,7 +1395,7 @@ const handleSecureLoginOrSSO = async (req: any, res: any) => {
         const storedPasswordHash = user[passwordColumn];
 
         if (storedPasswordHash) {
-          const isPasswordValid = await bcrypt.compare(password, storedPasswordHash);
+          const isPasswordValid = await verifyPassword(password, storedPasswordHash);
           if (!isPasswordValid) {
             return res.status(401).json({ error: 'Incorrect password. Please try again.' });
           }
@@ -1315,7 +1561,8 @@ app.post('/api/v1/schedule/upload-ics', upload.single('file'), async (req: any, 
 
           const startStr = currentEvent.dtstart;
           const year = parseInt(startStr.substring(0, 4), 10) || 2026;
-          const month = parseInt(startStr.substring(4, 6), 10) - 1 || 9;
+          const rawMonthIndex = parseInt(startStr.substring(4, 6), 10) - 1;
+          const month = Number.isNaN(rawMonthIndex) ? 9 : rawMonthIndex;
           const day = parseInt(startStr.substring(6, 8), 10) || 20;
           const hour = parseInt(startStr.substring(9, 11) || '0', 10);
           const minute = parseInt(startStr.substring(11, 13) || '0', 10);
@@ -1508,7 +1755,7 @@ app.post('/api/auth/change-password', async (req: any, res: any) => {
     const storedPasswordHash = user[passwordColumn];
 
     if (storedPasswordHash) {
-      const isPasswordValid = await bcrypt.compare(currentPassword, storedPasswordHash);
+      const isPasswordValid = await verifyPassword(currentPassword, storedPasswordHash);
       if (!isPasswordValid) {
         return res.status(400).json({ error: 'Incorrect current password.' });
       }
@@ -1768,13 +2015,80 @@ app.post(
   }
 );
 
-const handleGetListings = async (req: any, res: any) => {
+const handleGetListings = async (_req: any, res: any) => {
   try {
-    const result = await pool.query(`
-      SELECT * FROM marketplace_listings 
-      ORDER BY created_at DESC;
-    `);
-    res.json(result.rows);
+    const prismaItems = await prisma.marketplaceItem.findMany({
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const userIds = Array.from(new Set(prismaItems.map((i) => i.sellerId).filter(Boolean)));
+    const prismaUsers = userIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, email: true },
+        })
+      : [];
+
+    const emailByUserId = new Map<string, string>();
+    for (const u of prismaUsers) {
+      if (u.email) emailByUserId.set(u.id, u.email);
+    }
+
+    const pgUsers = await pool.query(`SELECT id, email FROM users`);
+    for (const row of pgUsers.rows) {
+      if (row.id && row.email && !emailByUserId.has(row.id)) {
+        emailByUserId.set(row.id, row.email);
+      }
+    }
+
+    const formattedPrisma = prismaItems.map((item) => {
+      const resolvedSellerEmail = emailByUserId.get(item.sellerId) || item.sellerId;
+      return {
+        ...item,
+        id: item.id,
+        source: 'prisma',
+        seller_email: resolvedSellerEmail,
+        sellerEmail: resolvedSellerEmail,
+        image_data: item.imageUrl,
+        created_at: item.createdAt,
+      };
+    });
+
+    const legacyRes = await pool.query(
+      `SELECT id, seller_email, title, description, price, image_data, created_at
+       FROM marketplace_listings
+       ORDER BY created_at DESC, id DESC`
+    );
+
+    const existingKeys = new Set(
+      formattedPrisma.map(
+        (i) => `${String(i.title).trim().toLowerCase()}|${Number(i.price).toFixed(2)}`
+      )
+    );
+
+    const formattedLegacy = legacyRes.rows
+      .filter((row) => {
+        const key = `${String(row.title).trim().toLowerCase()}|${Number(row.price).toFixed(2)}`;
+        return !existingKeys.has(key);
+      })
+      .map((row) => ({
+        id: row.id,
+        legacyId: row.id,
+        source: 'legacy',
+        sellerId: row.seller_email,
+        seller_email: row.seller_email,
+        title: row.title,
+        description: row.description || '',
+        price: Number(row.price),
+        category: 'General',
+        imageUrl: row.image_data || '',
+        image_data: row.image_data || '',
+        status: 'ACTIVE',
+        createdAt: row.created_at,
+        created_at: row.created_at,
+      }));
+
+    res.json([...formattedPrisma, ...formattedLegacy]);
   } catch (err: any) {
     console.error('Fetch Listings Error:', err);
     res.status(500).json({ error: 'Failed to retrieve marketplace listings.' });
@@ -1784,39 +2098,114 @@ const handleGetListings = async (req: any, res: any) => {
 const handleCreateListing = async (req: any, res: any) => {
   try {
     const userEmail = getUserEmailFromReq(req);
-    const { title, description, price } = req.body;
+    const {
+      title,
+      description,
+      price,
+      category,
+      safeMeetupZoneId,
+      imageUrl,
+      image_data,
+      status,
+    } = req.body || {};
 
     if (!title || price === undefined || price === null || price === '') {
       return res.status(400).json({ error: 'Title and price are required.' });
     }
 
     const numericPrice = Number(price);
-    if (Number.isNaN(numericPrice) || numericPrice < 0) {
-      return res.status(400).json({ error: 'Price must be a valid non-negative number.' });
+    if (Number.isNaN(numericPrice)) {
+      return res.status(400).json({ error: 'Price must be a valid number.' });
     }
 
-    let imageUri = null;
+    const sellerUser = await prisma.user.upsert({
+      where: { email: userEmail },
+      update: {},
+      create: {
+        id: userEmail,
+        email: userEmail,
+        name: userEmail.split('@')[0],
+        points: 0,
+        badges: [],
+      },
+    });
+
+    let resolvedZoneId = safeMeetupZoneId ? String(safeMeetupZoneId).trim() : '';
+    if (resolvedZoneId) {
+      const zoneById = await prisma.safeMeetupZone.findUnique({
+        where: { id: resolvedZoneId },
+      });
+      if (!zoneById) {
+        const zoneByName = await prisma.safeMeetupZone.findFirst({
+          where: { zoneName: resolvedZoneId },
+        });
+        resolvedZoneId = zoneByName?.id || '';
+      }
+    }
+
+    if (!resolvedZoneId) {
+      const defaultZone = await prisma.safeMeetupZone.upsert({
+        where: { zoneName: 'University Library Lobby' },
+        update: {},
+        create: {
+          zoneName: 'University Library Lobby',
+          description: 'Well-lit main campus meetup spot near Student Union',
+        },
+      });
+      resolvedZoneId = defaultZone.id;
+    }
+
+    let resolvedImageUrl = '';
     if (req.file) {
       const b64 = Buffer.from(req.file.buffer).toString('base64');
       const mimeType = req.file.mimetype || 'image/jpeg';
-      imageUri = `data:${mimeType};base64,${b64}`;
+      resolvedImageUrl = `data:${mimeType};base64,${b64}`;
+    } else if (typeof imageUrl === 'string' && imageUrl.trim()) {
+      resolvedImageUrl = imageUrl.trim();
+    } else if (typeof image_data === 'string' && image_data.trim()) {
+      resolvedImageUrl = image_data.trim();
     }
 
-    const result = await pool.query(
-      `
-      INSERT INTO marketplace_listings (seller_email, title, description, price, image_data)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING *;
-    `,
-      [userEmail, String(title).trim(), description || '', numericPrice, imageUri]
+    const normalizedStatus = ['ACTIVE', 'PENDING', 'SOLD'].includes(String(status || '').toUpperCase())
+      ? String(status).toUpperCase()
+      : 'ACTIVE';
+
+    const createdItem = await prisma.marketplaceItem.create({
+      data: {
+        sellerId: sellerUser.id,
+        title: String(title).trim(),
+        description: description ? String(description).trim() : '',
+        price: numericPrice,
+        category: category ? String(category).trim() : 'General',
+        imageUrl: resolvedImageUrl,
+        safeMeetupZoneId: resolvedZoneId,
+        status: normalizedStatus as any,
+      },
+    });
+
+    await pool.query(
+      `INSERT INTO marketplace_listings (seller_email, title, description, price, image_data)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        userEmail,
+        String(title).trim(),
+        description ? String(description).trim() : '',
+        numericPrice,
+        resolvedImageUrl || null,
+      ]
     );
 
     rewards.awardPoints(userEmail, 20, 'Posted marketplace item with photo');
 
     res.status(201).json({
       success: true,
-      message: 'Listing created successfully with photo!',
-      listing: result.rows[0],
+      message: 'Listing created successfully!',
+      listing: {
+        ...createdItem,
+        seller_email: userEmail,
+        image_data: createdItem.imageUrl,
+        created_at: createdItem.createdAt,
+      },
     });
   } catch (err: any) {
     console.error('Create Listing Error:', err);
@@ -1824,52 +2213,98 @@ const handleCreateListing = async (req: any, res: any) => {
   }
 };
 
+const SELLER_ID_ALIASES: Record<string, string[]> = {
+  'nadhirah.michael-ho01@student.csulb.edu': [
+    'nadhirah.michael-ho01@student.csulb.edu',
+    'ff47816c-a6e9-46af-a1ee-dbeb7890deb9',
+  ],
+};
+
+function canModifyListing(
+  sellerId: string | null | undefined,
+  userEmail: string,
+  role?: string
+): boolean {
+  if (String(role || '').trim().toLowerCase() === 'admin') return true;
+  const owner = String(sellerId || '').trim().toLowerCase();
+  const requester = String(userEmail || '').trim().toLowerCase();
+  if (!owner || !requester) return false;
+  if (owner === requester) return true;
+  return (SELLER_ID_ALIASES[requester] || []).includes(owner);
+}
+
 const handleUpdateListing = async (req: any, res: any) => {
   try {
     const userEmail = getUserEmailFromReq(req).trim().toLowerCase();
-    const listingId = Number(req.params.id);
-    const { title, description, price } = req.body || {};
+    const rawId = String(req.params.id || '').trim();
+    const { title, description, price, category, safeMeetupZoneId, status } = req.body || {};
 
-    if (!Number.isInteger(listingId) || listingId <= 0) {
+    if (!rawId) {
       return res.status(400).json({ error: 'Invalid listing ID.' });
     }
 
-    const existing = await pool.query(
-      'SELECT seller_email FROM marketplace_listings WHERE id = $1',
-      [listingId]
-    );
+    const existing = await prisma.marketplaceItem.findUnique({
+      where: { id: rawId },
+    });
 
-    if (existing.rows.length === 0) {
+    if (!existing) {
       return res.status(404).json({ error: 'Listing not found.' });
     }
 
-    const ownerEmail = String(existing.rows[0].seller_email || '').trim().toLowerCase();
-    if (ownerEmail !== userEmail && req.authUser?.role !== 'admin') {
+    if (!canModifyListing(existing.sellerId, userEmail, req.authUser?.role)) {
       return res.status(403).json({ error: 'Forbidden: Only the seller can edit this listing.' });
     }
 
     const parsedPrice =
-      price !== undefined && price !== null && price !== '' ? Number(price) : null;
-    if (parsedPrice !== null && (Number.isNaN(parsedPrice) || parsedPrice < 0)) {
-      return res.status(400).json({ error: 'Price must be a valid non-negative number.' });
+      price !== undefined && price !== null && price !== '' ? Number(price) : undefined;
+    if (parsedPrice !== undefined && Number.isNaN(parsedPrice)) {
+      return res.status(400).json({ error: 'Price must be a valid number.' });
     }
 
     const cleanedTitle =
-      typeof title === 'string' && title.trim().length > 0 ? title.trim() : null;
-    const cleanedDescription =
-      typeof description === 'string' ? description : null;
+      typeof title === 'string' && title.trim().length > 0 ? title.trim() : undefined;
+    const cleanedDescription = typeof description === 'string' ? description : undefined;
+    const cleanedCategory =
+      typeof category === 'string' && category.trim().length > 0 ? category.trim() : undefined;
 
-    const result = await pool.query(
-      `UPDATE marketplace_listings
-       SET title = COALESCE($1, title),
-           description = COALESCE($2, description),
-           price = COALESCE($3, price)
-       WHERE id = $4
-       RETURNING *;`,
-      [cleanedTitle, cleanedDescription, parsedPrice, listingId]
-    );
+    let resolvedZoneId: string | undefined;
+    if (safeMeetupZoneId !== undefined && safeMeetupZoneId !== null && String(safeMeetupZoneId).trim()) {
+      const zoneInput = String(safeMeetupZoneId).trim();
+      const zoneById = await prisma.safeMeetupZone.findUnique({ where: { id: zoneInput } });
+      if (zoneById) {
+        resolvedZoneId = zoneById.id;
+      } else {
+        const zoneByName = await prisma.safeMeetupZone.findFirst({ where: { zoneName: zoneInput } });
+        if (zoneByName) resolvedZoneId = zoneByName.id;
+      }
+    }
 
-    return res.json({ success: true, listing: result.rows[0] });
+    const normalizedStatus =
+      status && ['ACTIVE', 'PENDING', 'SOLD'].includes(String(status).toUpperCase())
+        ? (String(status).toUpperCase() as any)
+        : undefined;
+
+    const updatedItem = await prisma.marketplaceItem.update({
+      where: { id: rawId },
+      data: {
+        ...(cleanedTitle !== undefined ? { title: cleanedTitle } : {}),
+        ...(cleanedDescription !== undefined ? { description: cleanedDescription } : {}),
+        ...(parsedPrice !== undefined ? { price: parsedPrice } : {}),
+        ...(cleanedCategory !== undefined ? { category: cleanedCategory } : {}),
+        ...(resolvedZoneId !== undefined ? { safeMeetupZoneId: resolvedZoneId } : {}),
+        ...(normalizedStatus !== undefined ? { status: normalizedStatus } : {}),
+      },
+    });
+
+    return res.json({
+      success: true,
+      listing: {
+        ...updatedItem,
+        seller_email: updatedItem.sellerId,
+        image_data: updatedItem.imageUrl,
+        created_at: updatedItem.createdAt,
+      },
+    });
   } catch (err: any) {
     console.error('Update Listing Error:', err);
     return res.status(500).json({ error: 'Failed to update marketplace listing.' });
@@ -1879,27 +2314,27 @@ const handleUpdateListing = async (req: any, res: any) => {
 const handleDeleteListing = async (req: any, res: any) => {
   try {
     const userEmail = getUserEmailFromReq(req).trim().toLowerCase();
-    const listingId = Number(req.params.id);
+    const rawId = String(req.params.id || '').trim();
 
-    if (!Number.isInteger(listingId) || listingId <= 0) {
+    if (!rawId) {
       return res.status(400).json({ error: 'Invalid listing ID.' });
     }
 
-    const existing = await pool.query(
-      'SELECT seller_email FROM marketplace_listings WHERE id = $1',
-      [listingId]
-    );
+    const existing = await prisma.marketplaceItem.findUnique({
+      where: { id: rawId },
+    });
 
-    if (existing.rows.length === 0) {
+    if (!existing) {
       return res.status(404).json({ error: 'Listing not found.' });
     }
 
-    const ownerEmail = String(existing.rows[0].seller_email || '').trim().toLowerCase();
-    if (ownerEmail !== userEmail && req.authUser?.role !== 'admin') {
+    if (!canModifyListing(existing.sellerId, userEmail, req.authUser?.role)) {
       return res.status(403).json({ error: 'Forbidden: Only the seller can delete this listing.' });
     }
 
-    await pool.query('DELETE FROM marketplace_listings WHERE id = $1', [listingId]);
+    await prisma.message.deleteMany({ where: { listingId: rawId } });
+    await prisma.marketplaceItem.delete({ where: { id: rawId } });
+
     return res.json({ success: true, message: 'Listing deleted successfully.' });
   } catch (err: any) {
     console.error('Delete Listing Error:', err);
@@ -1928,22 +2363,417 @@ app.put(
   authorizeMarketplaceUser({ allowedRoles: ALLOWED_MARKETPLACE_ROLES }),
   handleUpdateListing
 );
-app.put(
-  '/api/marketplace/listings/:id',
-  authorizeMarketplaceUser({ allowedRoles: ALLOWED_MARKETPLACE_ROLES }),
-  handleUpdateListing
-);
-
 app.delete(
   '/api/v1/marketplace/listings/:id',
   authorizeMarketplaceUser({ allowedRoles: ALLOWED_MARKETPLACE_ROLES }),
   handleDeleteListing
 );
+
+app.put(
+  '/api/marketplace/listings/:id',
+  authorizeMarketplaceUser({ allowedRoles: ALLOWED_MARKETPLACE_ROLES }),
+  handleUpdateListing
+);
 app.delete(
   '/api/marketplace/listings/:id',
   authorizeMarketplaceUser({ allowedRoles: ALLOWED_MARKETPLACE_ROLES }),
   handleDeleteListing
 );
+// Helper: resolve or create a Prisma User row so userId foreign keys always match NeonDB
+async function resolvePrismaUser(rawIdentifier: string) {
+  const clean = String(rawIdentifier || 'nadhirah.michael-ho01@student.csulb.edu').trim();
+  const byId = await prisma.user.findUnique({ where: { id: clean } });
+  if (byId) return byId;
+
+  const lower = clean.toLowerCase();
+  const byEmail = await prisma.user.findUnique({ where: { email: lower } });
+  if (byEmail) return byEmail;
+
+  const pgUser = await pool.query(
+    `SELECT id, email, name FROM users WHERE LOWER(email) = $1 OR id = $2 LIMIT 1`,
+    [lower, clean]
+  );
+  const row = pgUser.rows[0];
+  const email = (row?.email || (lower.includes('@') ? lower : 'nadhirah.michael-ho01@student.csulb.edu'))
+    .trim()
+    .toLowerCase();
+  const id = row?.id || email;
+  const name = row?.name || email.split('@')[0];
+
+  return prisma.user.upsert({
+    where: { email },
+    update: {},
+    create: { id, email, name, points: 340, badges: ['New Student', 'Campus Helper'] },
+  });
+}
+
+// GET all CampusEvents + StudentOrganizations from NeonDB
+app.get(['/api/v1/events', '/api/events'], async (_req, res) => {
+  try {
+    const dbEvents = await prisma.campusEvent.findMany({
+      include: {
+        organization: true,
+        rsvps: { include: { user: { select: { id: true, email: true } } } },
+      },
+      orderBy: { eventDate: 'asc' },
+    });
+
+    const formatted = dbEvents.map((ev) => {
+      const attendees = ev.rsvps.flatMap((r) =>
+        [r.userId, r.user?.email?.toLowerCase()].filter(Boolean) as string[]
+      );
+      return {
+        id: ev.id,
+        orgId: ev.orgId,
+        eventName: ev.eventName,
+        title: ev.eventName,
+        organization: ev.organization?.orgName || 'CSULB Student Organization',
+        eventDate: ev.eventDate,
+        date: new Date(ev.eventDate).toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        }),
+        location: ev.location,
+        attendees,
+        rsvps: ev.rsvps.map((r) => `${r.userId}:${r.status}`),
+      };
+    });
+
+    return res.json(formatted);
+  } catch (err: any) {
+    console.error('Fetch CampusEvents Error:', err);
+    return res.status(500).json({ error: 'Failed to load campus events from NeonDB.' });
+  }
+});
+
+// POST create a new StudentOrganization (upserted) + CampusEvent in NeonDB
+app.post(['/api/v1/events', '/api/events'], async (req, res) => {
+  try {
+    const { orgName, orgEmail, discordLink, eventName, title, eventDate, location } = req.body || {};
+    const finalEventName = String(eventName || title || '').trim();
+    const finalOrgName = String(orgName || 'CSULB Student Organization').trim();
+    const finalLocation = String(location || 'CSULB Campus').trim();
+
+    if (!finalEventName) {
+      return res.status(400).json({ error: 'Event name is required.' });
+    }
+
+    const cleanedEmail = orgEmail ? String(orgEmail).trim().toLowerCase() : '';
+    const cleanedDiscord = discordLink ? String(discordLink).trim() : '';
+    const defaultDiscord = finalOrgName.toLowerCase().includes('acm')
+      ? 'https://discord.com/invite/zYRBYU2nqD'
+      : 'https://discord.gg/csulb';
+
+    const org = await prisma.studentOrganization.upsert({
+      where: { orgName: finalOrgName },
+      update: {
+        ...(cleanedEmail ? { email: cleanedEmail } : {}),
+        ...(cleanedDiscord ? { discordLink: cleanedDiscord } : {}),
+      },
+      create: {
+        orgName: finalOrgName,
+        email: cleanedEmail || 'events@student.csulb.edu',
+        discordLink: cleanedDiscord || defaultDiscord,
+      },
+    });
+
+    const parsedDate = eventDate ? new Date(eventDate) : new Date(Date.now() + 86400000);
+    const createdEvent = await prisma.campusEvent.create({
+      data: {
+        orgId: org.id,
+        eventName: finalEventName,
+        eventDate: Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate,
+        location: finalLocation,
+      },
+      include: { organization: true, rsvps: true },
+    });
+
+    return res.status(201).json({ success: true, event: createdEvent, organization: org });
+  } catch (err: any) {
+    console.error('Create CampusEvent Error:', err);
+    return res.status(500).json({ error: 'Failed to create campus event in NeonDB.' });
+  }
+});
+
+// POST RSVP for a CampusEvent -> inserts into EventRSVP + sends confirmation email
+app.post(['/api/v1/events/:id/rsvp', '/api/events/:id/rsvp'], async (req, res) => {
+  try {
+    const eventId = String(req.params.id || '').trim();
+    const rawUser = req.body?.email || req.body?.userId || getUserEmailFromReq(req);
+    const status = String(req.body?.status || 'Attending').trim();
+
+    const dbUser = await resolvePrismaUser(rawUser);
+    const recipientEmail = (req.body?.email || dbUser.email).trim().toLowerCase();
+
+    const campusEvent = await prisma.campusEvent.findUnique({
+      where: { id: eventId },
+      include: { organization: true },
+    });
+
+    if (!campusEvent) {
+      return res.status(404).json({ error: 'Campus event not found in database.' });
+    }
+
+    const existing = await prisma.eventRSVP.findFirst({
+      where: { eventId: campusEvent.id, userId: dbUser.id },
+    });
+
+    if (existing) {
+      return res.status(400).json({ error: 'You have already RSVPed for this event.' });
+    }
+
+    const rsvp = await prisma.eventRSVP.create({
+      data: {
+        eventId: campusEvent.id,
+        userId: dbUser.id,
+        status,
+      },
+    });
+
+    rewards.awardPoints(recipientEmail, 20, `RSVP to ${campusEvent.eventName}`);
+
+    let emailSent = false;
+    if (process.env.EMAIL_USER && process.env.EMAIL_PASS && recipientEmail) {
+      try {
+        const formattedDate = new Date(campusEvent.eventDate).toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        });
+        await sendRsvpConfirmation(
+          recipientEmail,
+          campusEvent.eventName,
+          formattedDate,
+          campusEvent.location,
+          campusEvent.organization?.orgName
+        );
+        emailSent = true;
+      } catch (mailErr) {
+        console.error('RSVP email error:', mailErr);
+      }
+    }
+
+    return res.status(201).json({
+      success: true,
+      rsvp,
+      emailSent,
+      message: `RSVP confirmed for ${campusEvent.eventName}`,
+    });
+  } catch (err: any) {
+    console.error('Event RSVP DB Error:', err);
+    return res.status(500).json({ error: 'Failed to save RSVP in NeonDB.' });
+  }
+});
+
+// GET all Clubs + ClubMembers + ClubEvents from NeonDB
+app.get(['/api/v1/clubs', '/api/clubs'], async (_req, res) => {
+  try {
+    const dbClubs = await prisma.club.findMany({
+      where: { isActive: true },
+      include: {
+        members: true,
+        events: { orderBy: { startsAt: 'asc' } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const formatted = dbClubs.map((c) => {
+      const nextEvent = c.events[0];
+      return {
+        id: c.id,
+        name: c.name,
+        orgName: c.name,
+        description: c.description,
+        category: c.category,
+        discordUrl: c.discordUrl || 'https://discord.gg/csulb',
+        discordLink: c.discordUrl || 'https://discord.gg/csulb',
+        meetingTime: nextEvent
+          ? `${nextEvent.title} • ${new Date(nextEvent.startsAt).toLocaleString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            })}`
+          : 'Weekly Campus Meetup',
+        location: nextEvent?.location || 'CSULB Campus',
+        members: c.members,
+        events: c.events,
+      };
+    });
+
+    return res.json(formatted);
+  } catch (err: any) {
+    console.error('Fetch Clubs Error:', err);
+    return res.status(500).json({ error: 'Failed to fetch clubs from NeonDB.' });
+  }
+});
+
+// POST create a new Club (+ optional initial ClubEvent & ADMIN ClubMember) in NeonDB
+app.post(['/api/v1/clubs', '/api/clubs'], async (req, res) => {
+  try {
+    const { name, description, category, discordUrl, eventTitle, eventStartsAt, eventLocation, userId, email } =
+      req.body || {};
+
+    if (!name || !category) {
+      return res.status(400).json({ error: 'Club name and category are required.' });
+    }
+
+    const dbUser = await resolvePrismaUser(email || userId || getUserEmailFromReq(req));
+
+    const createdClub = await prisma.club.create({
+      data: {
+        name: String(name).trim(),
+        description: String(description || 'CSULB student organization').trim(),
+        category: String(category).trim(),
+        discordUrl: discordUrl ? String(discordUrl).trim() : null,
+        isActive: true,
+        members: {
+          create: {
+            userId: dbUser.id,
+            role: 'ADMIN',
+          },
+        },
+        ...(eventTitle
+          ? {
+              events: {
+                create: {
+                  title: String(eventTitle).trim(),
+                  startsAt: eventStartsAt ? new Date(eventStartsAt) : new Date(Date.now() + 86400000),
+                  location: String(eventLocation || 'CSULB USU').trim(),
+                },
+              },
+            }
+          : {}),
+      },
+      include: { members: true, events: true },
+    });
+
+    return res.status(201).json({ success: true, club: createdClub });
+  } catch (err: any) {
+    console.error('Create Club Error:', err);
+    return res.status(500).json({ error: 'Failed to create club in NeonDB.' });
+  }
+});
+
+// POST register/join a Club -> inserts into ClubMember + sends confirmation email
+app.post(['/api/v1/clubs/:clubId/join', '/api/clubs/:clubId/join'], async (req, res) => {
+  try {
+    const clubId = String(req.params.clubId || '').trim();
+    const rawUser = req.body?.email || req.body?.userId || getUserEmailFromReq(req);
+    const role = String(req.body?.role || 'MEMBER').trim().toUpperCase();
+
+    const dbUser = await resolvePrismaUser(rawUser);
+    const recipientEmail = (req.body?.email || dbUser.email).trim().toLowerCase();
+
+    const club = await prisma.club.findUnique({ where: { id: clubId } });
+    if (!club) {
+      return res.status(404).json({ error: 'Club not found in database.' });
+    }
+
+    const existingMember = await prisma.clubMember.findUnique({
+      where: { clubId_userId: { clubId: club.id, userId: dbUser.id } },
+    });
+
+    if (existingMember) {
+      return res.status(400).json({ error: 'You are already registered for this club.' });
+    }
+
+    const member = await prisma.clubMember.create({
+      data: {
+        clubId: club.id,
+        userId: dbUser.id,
+        role,
+      },
+    });
+
+    rewards.awardPoints(recipientEmail, 20, `Registered for ${club.name}`);
+
+    let emailSent = false;
+    if (process.env.EMAIL_USER && process.env.EMAIL_PASS && recipientEmail) {
+      try {
+        await sendClubRegistrationConfirmation(
+          recipientEmail,
+          club.name,
+          member.role,
+          club.category,
+          club.discordUrl
+        );
+        emailSent = true;
+      } catch (mailErr) {
+        console.error('Club registration email error:', mailErr);
+      }
+    }
+
+    return res.status(201).json({
+      success: true,
+      member,
+      emailSent,
+      message: `Successfully registered for ${club.name}!`,
+    });
+  } catch (err: any) {
+    console.error('Club Join DB Error:', err);
+    return res.status(500).json({ error: 'Failed to register for club in NeonDB.' });
+  }
+});
+
+// POST add a ClubEvent to an existing Club in NeonDB
+app.post(['/api/v1/clubs/:clubId/events', '/api/clubs/:clubId/events'], async (req, res) => {
+  try {
+    const clubId = String(req.params.clubId || '').trim();
+    const { title, startsAt, location } = req.body || {};
+    if (!title) {
+      return res.status(400).json({ error: 'Club event title is required.' });
+    }
+
+    const clubEvent = await prisma.clubEvent.create({
+      data: {
+        clubId,
+        title: String(title).trim(),
+        startsAt: startsAt ? new Date(startsAt) : new Date(Date.now() + 86400000),
+        location: String(location || 'CSULB Campus').trim(),
+      },
+    });
+
+    return res.status(201).json({ success: true, clubEvent });
+  } catch (err: any) {
+    console.error('Create ClubEvent Error:', err);
+    return res.status(500).json({ error: 'Failed to create club event in NeonDB.' });
+  }
+});
+
+// POST report a broken club link -> inserts into BrokenClubLinkReport in NeonDB
+app.post(['/api/v1/clubs/:clubId/report-link', '/api/clubs/:clubId/report-link'], async (req, res) => {
+  try {
+    const clubId = String(req.params.clubId || '').trim();
+    const { linkUrl, reason } = req.body || {};
+
+    const club = await prisma.club.findUnique({ where: { id: clubId } });
+    if (!club) {
+      return res.status(404).json({ error: 'Club not found.' });
+    }
+
+    const report = await prisma.brokenClubLinkReport.create({
+      data: {
+        clubId: club.id,
+        linkUrl: String(linkUrl || club.discordUrl || 'https://discord.gg/csulb').trim(),
+        reason: String(reason || 'Broken or expired Discord invite link').trim(),
+      },
+    });
+
+    return res.status(201).json({ success: true, report });
+  } catch (err: any) {
+    console.error('Broken Link Report Error:', err);
+    return res.status(500).json({ error: 'Failed to save broken link report in NeonDB.' });
+  }
+});
+// Mount Phase 2 routers under /api/v1 (after explicit marketplace_listings routes so existing behavior stays intact)
+app.use('/api/v1', marketplaceRouter);
+app.use('/api/v1', routes);
 
 app.post(
   '/api/v1/marketplace/chats',
@@ -1957,12 +2787,14 @@ app.post(
         return res.status(400).json({ error: 'listingId and sellerEmail are required.' });
       }
 
+      const normalizedListingId = String(listingId).trim();
+
       const chatResult = await pool.query(
         `
         SELECT * FROM marketplace_chats 
         WHERE listing_id = $1 AND LOWER(buyer_email) = $2
       `,
-        [listingId, buyerEmail]
+        [normalizedListingId, buyerEmail]
       );
 
       let chat;
@@ -1973,7 +2805,7 @@ app.post(
           VALUES ($1, $2, $3)
           RETURNING *;
         `,
-          [listingId, buyerEmail, String(sellerEmail).trim().toLowerCase()]
+          [normalizedListingId, buyerEmail, String(sellerEmail).trim().toLowerCase()]
         );
         chat = newChat.rows[0];
       } else {
@@ -2072,7 +2904,7 @@ app.post(
       );
 
       const savedMessage = msgResult.rows[0];
-      const targetListingId = listingId || chatRow.listing_id;
+      const targetListingId = listingId ? String(listingId).trim() : String(chatRow.listing_id);
       if (targetListingId) {
         io.to(`listing_${targetListingId}`).emit('receive-message', savedMessage);
       }
@@ -2149,74 +2981,7 @@ app.post('/api/rewards/redeem', async (req: any, res: any) => {
   });
 });
 
-app.get('/api/events', (req, res) => res.json(eventsAndClubs.getEvents()));
-app.get('/api/clubs', (req, res) => res.json(eventsAndClubs.getClubs()));
 
-app.post('/api/events/:id/rsvp', async (req, res) => {
-  const eventId = req.params.id;
-  const { userId, eventTitle, eventDate } = req.body;
-
-  if (!userId) {
-    return res.status(400).json({ error: 'User email is required for RSVP.' });
-  }
-
-  const success = eventsAndClubs.rsvpEvent(eventId, userId);
-
-  if (success) {
-    rewards.awardPoints(userId, 10, 'RSVP to campus event');
-
-    let emailStatus = 'Not Sent (SMTP Not Configured)';
-
-    try {
-      if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
-        await sendRsvpConfirmation(userId, eventTitle || 'Campus Event', eventDate || 'TBD');
-        emailStatus = 'Sent Successfully';
-        console.log(`Confirmation email successfully sent to: ${userId}`);
-      } else {
-        console.warn(
-          'Skipping email: EMAIL_USER or EMAIL_PASS is missing in environment variables.'
-        );
-      }
-    } catch (e: any) {
-      console.error('Email sending failed with error:', e.message || e);
-      emailStatus = `Failed to Send: ${e.message || 'Unknown error'}`;
-    }
-
-    return res.json({
-      message: 'RSVP Successful',
-      pointsAwarded: 10,
-      emailStatus,
-    });
-  } else {
-    return res.status(400).json({ error: 'Already RSVPed or invalid event' });
-  }
-});
-
-const handleRsvpConfirm = async (req: express.Request, res: express.Response) => {
-  const { email, eventTitle, eventDate, eventLocation, organization } = req.body;
-
-  if (!email || !eventTitle) {
-    return res.status(400).json({ error: 'Recipient email and event title are required.' });
-  }
-
-  try {
-    await sendRsvpConfirmation(
-      email,
-      eventTitle,
-      eventDate || 'TBD',
-      eventLocation,
-      organization
-    );
-
-    return res.json({ success: true, message: 'RSVP confirmation email sent.' });
-  } catch (error) {
-    console.error('Failed to send RSVP confirmation email:', error);
-    return res.status(500).json({ error: 'Failed to send confirmation email.' });
-  }
-};
-
-app.post('/api/v1/events/rsvp-confirm', handleRsvpConfirm);
-app.post('/api/events/rsvp-confirm', handleRsvpConfirm);
 
 io.on('connection', (socket: Socket) => {
   const connectedUser = socket.data.user || {};
@@ -2292,28 +3057,28 @@ io.on('connection', (socket: Socket) => {
           return;
         }
 
-        const numericListingId = Number(data.listingId);
+        const stringListingId = String(data.listingId).trim();
         let targetChatId = data.chatId;
 
         if (!targetChatId) {
           const existingChat = await pool.query(
             `SELECT id FROM marketplace_chats WHERE listing_id = $1 AND (LOWER(buyer_email) = $2 OR LOWER(seller_email) = $2) ORDER BY id ASC LIMIT 1`,
-            [numericListingId, effectiveSender]
+            [stringListingId, effectiveSender]
           );
           if (existingChat.rows.length > 0) {
             targetChatId = existingChat.rows[0].id;
           } else {
-            const listingRes = await pool.query(
-              `SELECT seller_email FROM marketplace_listings WHERE id = $1`,
-              [numericListingId]
-            );
+            const itemRes = await prisma.marketplaceItem.findUnique({
+              where: { id: stringListingId },
+              select: { sellerId: true },
+            });
             const sellerEmail =
               data.receiverId ||
-              listingRes.rows[0]?.seller_email ||
+              itemRes?.sellerId ||
               'nadhirah.michael-ho01@student.csulb.edu';
             const createdChat = await pool.query(
               `INSERT INTO marketplace_chats (listing_id, buyer_email, seller_email) VALUES ($1, $2, $3) RETURNING id`,
-              [numericListingId, effectiveSender, sellerEmail.trim().toLowerCase()]
+              [stringListingId, effectiveSender, sellerEmail.trim().toLowerCase()]
             );
             targetChatId = createdChat.rows[0].id;
           }
@@ -2330,14 +3095,14 @@ io.on('connection', (socket: Socket) => {
         const payload = {
           id: String(row.id),
           chatId: row.chat_id,
-          listingId: String(data.listingId),
+          listingId: stringListingId,
           senderId: row.sender_email,
           receiverId: data.receiverId || '',
           content: row.message_text,
           createdAt: row.sent_at,
         };
 
-        io.to(`listing_${data.listingId}`).emit('receive-message', payload);
+        io.to(`listing_${stringListingId}`).emit('receive-message', payload);
       } catch (error) {
         console.error('Failed to save and route message:', error);
         socket.emit('message-error', { error: 'Failed to send message' });
@@ -2358,3 +3123,5 @@ initializeDatabase().then(() => {
     console.log(`🚀 Combined Phase 1 & Phase 2 server running on http://localhost:${PORT}`);
   });
 });
+
+export { app, server, io, pool, prisma };

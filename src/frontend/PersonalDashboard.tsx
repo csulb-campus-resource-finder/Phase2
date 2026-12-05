@@ -7,9 +7,22 @@ interface SavedLocation {
   note: string;
 }
 
-const DEFAULT_STARTING_POINTS = 345;
+interface UserPreferences {
+  notificationsEnabled: boolean;
+  accessibilityHighContrast: boolean;
+}
 
-export const PersonalDashboard: React.FC = () => {
+export interface PersonalDashboardProps {
+  onNameUpdated?: (newName: string) => void;
+}
+
+const DEFAULT_STARTING_POINTS = 345;
+const DEFAULT_PREFERENCES: UserPreferences = {
+  notificationsEnabled: true,
+  accessibilityHighContrast: false,
+};
+
+export const PersonalDashboard: React.FC<PersonalDashboardProps> = ({ onNameUpdated }) => {
   const [savedLocations, setSavedLocations] = useState<SavedLocation[]>([
     { id: 'lib', name: 'University Library', category: 'Study', note: 'Level 3 quiet study carrel near power outlet' },
     { id: 'g2', name: 'G2 Parking Lot', category: 'Parking', note: 'Best permit parking spot close to Walter Pyramid' },
@@ -22,8 +35,8 @@ export const PersonalDashboard: React.FC = () => {
   const [tempName, setTempName] = useState<string>('Nadhirah Michael-Ho');
 
   const [perkPoints, setPerkPoints] = useState<number>(DEFAULT_STARTING_POINTS);
-  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(true);
-  const [accessibilityHighContrast, setAccessibilityHighContrast] = useState<boolean>(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(DEFAULT_PREFERENCES.notificationsEnabled);
+  const [accessibilityHighContrast, setAccessibilityHighContrast] = useState<boolean>(DEFAULT_PREFERENCES.accessibilityHighContrast);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // New location form state
@@ -49,6 +62,45 @@ export const PersonalDashboard: React.FC = () => {
     return `csulb_perk_points_${getUserEmail()}`;
   }, [getUserEmail]);
 
+  const getPreferencesStorageKey = useCallback((): string => {
+    return `csulb_preferences_${getUserEmail()}`;
+  }, [getUserEmail]);
+
+  const persistPreferences = useCallback(
+    (prefs: UserPreferences) => {
+      try {
+        localStorage.setItem(getPreferencesStorageKey(), JSON.stringify(prefs));
+      } catch (e) {
+        console.error('Failed to save preferences to storage', e);
+      }
+    },
+    [getPreferencesStorageKey]
+  );
+
+  const syncPreferencesFromStorage = useCallback(() => {
+    try {
+      const raw = localStorage.getItem(getPreferencesStorageKey());
+      if (!raw) {
+        setNotificationsEnabled(DEFAULT_PREFERENCES.notificationsEnabled);
+        setAccessibilityHighContrast(DEFAULT_PREFERENCES.accessibilityHighContrast);
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+      setNotificationsEnabled(
+        typeof parsed.notificationsEnabled === 'boolean'
+          ? parsed.notificationsEnabled
+          : DEFAULT_PREFERENCES.notificationsEnabled
+      );
+      setAccessibilityHighContrast(
+        typeof parsed.accessibilityHighContrast === 'boolean'
+          ? parsed.accessibilityHighContrast
+          : DEFAULT_PREFERENCES.accessibilityHighContrast
+      );
+    } catch (e) {
+      console.error('Failed to load preferences from storage', e);
+    }
+  }, [getPreferencesStorageKey]);
+
   const syncPointsFromStorage = useCallback(() => {
     try {
       const key = getPointsStorageKey();
@@ -63,7 +115,7 @@ export const PersonalDashboard: React.FC = () => {
     }
   }, [getPointsStorageKey]);
 
-  // Load user name, session data, and synced perk points on mount
+  // Load user name, session data, preferences, and synced perk points on mount
   useEffect(() => {
     try {
       const storedUser = localStorage.getItem('sso_user');
@@ -79,30 +131,43 @@ export const PersonalDashboard: React.FC = () => {
     }
 
     syncPointsFromStorage();
+    syncPreferencesFromStorage();
+
+    const handleStorageEvent = () => {
+      syncPointsFromStorage();
+      syncPreferencesFromStorage();
+    };
+
     window.addEventListener('csulb:points-updated', syncPointsFromStorage);
-    window.addEventListener('storage', syncPointsFromStorage);
+    window.addEventListener('storage', handleStorageEvent);
 
     return () => {
       window.removeEventListener('csulb:points-updated', syncPointsFromStorage);
-      window.removeEventListener('storage', syncPointsFromStorage);
+      window.removeEventListener('storage', handleStorageEvent);
     };
-  }, [syncPointsFromStorage]);
+  }, [syncPointsFromStorage, syncPreferencesFromStorage]);
 
   // Handle saving updated student name
   const handleSaveName = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!tempName.trim()) return;
+    const trimmed = tempName.trim();
+    if (!trimmed) return;
 
-    setStudentName(tempName);
+    setStudentName(trimmed);
+    setTempName(trimmed);
     setIsEditingName(false);
 
-    // Update localStorage sso_user to sync across app header and views
+    // Update localStorage sso_user and notify header across app views
+    // Update localStorage sso_user and notify header across app views
     try {
       const storedUser = localStorage.getItem('sso_user');
       const parsedUser = storedUser ? JSON.parse(storedUser) : {};
-      const updatedUser = { ...parsedUser, name: tempName };
+      const updatedUser = { ...parsedUser, name: trimmed, username: trimmed };
       localStorage.setItem('sso_user', JSON.stringify(updatedUser));
+      window.dispatchEvent(new CustomEvent('csulb:user-updated', { detail: updatedUser }));
     } catch (e) {}
+
+    onNameUpdated?.(trimmed);
 
     setStatusMessage('✅ Student name updated successfully!');
     setTimeout(() => setStatusMessage(null), 3000);
@@ -180,6 +245,10 @@ export const PersonalDashboard: React.FC = () => {
   // Handle saving preferences
   const handleSavePreferences = (e: React.FormEvent) => {
     e.preventDefault();
+    persistPreferences({
+      notificationsEnabled,
+      accessibilityHighContrast,
+    });
     setStatusMessage('⚙️ Preferences and accessibility settings saved successfully!');
     setTimeout(() => setStatusMessage(null), 4000);
   };
