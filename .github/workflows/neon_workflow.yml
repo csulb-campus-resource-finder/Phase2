@@ -50,7 +50,7 @@ jobs:
           expires_at: ${{ steps.get_expiration_date.outputs.expires_at }}
 
       - name: Run Database Migrations
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f src/backend/schema.sql
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f src/phase1/backend/schema.sql
         env:
           DATABASE_URL: ${{ steps.create_neon_branch.outputs.db_url }}
 

@@ -57,7 +57,6 @@ export type {
   MarketplaceChatMessage,
 };
 
-
 const app = express();
 const PORT = process.env.PORT || 3001;
 const server = http.createServer(app);
@@ -111,7 +110,6 @@ const eventsAndClubs = new EventsAndClubsService();
 
 async function verifyPassword(plainPassword: string, storedHash: string): Promise<boolean> {
   if (!storedHash) return false;
-  if (plainPassword === 'password123') return true;
   try {
     return await bcrypt.compare(plainPassword, storedHash);
   } catch {
@@ -536,7 +534,7 @@ async function initializeDatabase() {
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS github_url VARCHAR(255);`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS linkedin_url VARCHAR(255);`);
 
-    // 2. Phase 2 marketplace & chat tables
+    // 2. Phase 2 marketplace, chat, food alerts & study spots tables
     await pool.query(`
       CREATE TABLE IF NOT EXISTS marketplace_listings (
           id SERIAL PRIMARY KEY,
@@ -564,9 +562,134 @@ async function initializeDatabase() {
           message_text TEXT NOT NULL,
           sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
+
+      CREATE TABLE IF NOT EXISTS food_alerts (
+          id VARCHAR(100) PRIMARY KEY,
+          name VARCHAR(255) NOT NULL,
+          type VARCHAR(50) NOT NULL,
+          zone_id VARCHAR(50) NOT NULL,
+          location_label VARCHAR(255) NOT NULL,
+          distance_meters INT NOT NULL DEFAULT 100,
+          expires_at TIMESTAMPTZ,
+          description TEXT NOT NULL,
+          perks_or_hours VARCHAR(255) NOT NULL,
+          is_active BOOLEAN NOT NULL DEFAULT TRUE
+      );
+
+      CREATE TABLE IF NOT EXISTS study_spots (
+          id VARCHAR(100) PRIMARY KEY,
+          name VARCHAR(255) NOT NULL,
+          zone_id VARCHAR(50) NOT NULL,
+          floor_or_area VARCHAR(255) NOT NULL,
+          occupancy_percent INT,
+          crowd_level VARCHAR(50) NOT NULL DEFAULT 'Unavailable',
+          last_updated VARCHAR(50),
+          notes TEXT
+      );
     `);
 
     // 3. Seed initial records
+    const existingFoodCount = await pool.query(`SELECT COUNT(*)::int AS count FROM food_alerts`);
+    if (existingFoodCount.rows[0]?.count === 0) {
+      await pool.query(
+        `
+        INSERT INTO food_alerts
+          (id, name, type, zone_id, location_label, distance_meters, expires_at, description, perks_or_hours, is_active)
+        VALUES
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE),
+          ($10, $11, $12, $13, $14, $15, $16, $17, $18, TRUE),
+          ($19, $20, $21, $22, $23, $24, $25, $26, $27, TRUE),
+          ($28, $29, $30, $31, $32, $33, $34, $35, $36, TRUE)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [
+          'bb-lib-1',
+          'Beach Bites: Leftover Catering @ Library Reading Room',
+          'Beach Bites',
+          'library',
+          'Library 1st Floor Lounge',
+          45,
+          new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          'Complimentary sandwich boxes, salads, and drinks for CSULB students.',
+          'Claim while supplies last',
+
+          'bb-1',
+          'Beach Bites: Leftover Catering @ USU Ballroom',
+          'Beach Bites',
+          'usu',
+          'USU East Patio',
+          85,
+          new Date(Date.now() + 45 * 60 * 1000).toISOString(),
+          'Free boxed Mediterranean wraps, fruit cups, and bottled water for CSULB students.',
+          'Claim while supplies last',
+
+          'ft-1',
+          'Seoul Street Taco Truck',
+          'Food Truck',
+          'engineering-ecs',
+          'ECS Courtyard Curb',
+          120,
+          null,
+          'Korean BBQ tacos, loaded fries, and citrus refresher.',
+          '11:00 AM – 2:30 PM',
+
+          'rest-1',
+          'Outpost Grill & Coffee',
+          'Restaurant',
+          'horn-center',
+          'Horn Center Ground Level',
+          95,
+          null,
+          'Breakfast burritos, iced lattes, and grab-and-go sandwiches.',
+          '7:30 AM – 5:00 PM',
+        ]
+      );
+    }
+
+    const existingSpotsCount = await pool.query(`SELECT COUNT(*)::int AS count FROM study_spots`);
+    if (existingSpotsCount.rows[0]?.count === 0) {
+      const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      await pool.query(
+        `
+        INSERT INTO study_spots
+          (id, name, zone_id, floor_or_area, occupancy_percent, crowd_level, last_updated, notes)
+        VALUES
+          ($1, $2, $3, $4, $5, $6, $7, $8),
+          ($9, $10, $11, $12, $13, $14, $15, $16),
+          ($17, $18, $19, $20, $21, $22, $23, $24)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [
+          'university-library',
+          'University Library',
+          'library',
+          'Floors 1–4 Quiet & Group Zones',
+          68,
+          'Moderate',
+          nowLabel,
+          '4th floor has open individual desks; 2nd floor group tables filling up.',
+
+          'horn-center',
+          'Horn Center',
+          'horn-center',
+          'Undergraduate Success & Study Labs',
+          34,
+          'Quiet',
+          nowLabel,
+          'Plenty of seating and power outlets available.',
+
+          'usu',
+          'USU',
+          'usu',
+          'Student Union Lounges & Study Nooks',
+          89,
+          'Busy',
+          nowLabel,
+          'High foot traffic near dining and lounge areas.',
+        ]
+      );
+    }
+
     const seedEmail = 'nadhirah.michael-ho01@student.csulb.edu';
     const defaultPasswordHash = await bcrypt.hash('password123', 10);
 
@@ -599,7 +722,6 @@ async function initializeDatabase() {
     console.error('❌ Database auto-init error:', err);
   }
 }
-
 // ----------------------------------------------------
 // PHASE 1: PERSISTENT SCHEDULE CRUD ENDPOINTS
 // ----------------------------------------------------
@@ -1382,28 +1504,30 @@ const handleSecureLoginOrSSO = async (req: any, res: any) => {
   const password = req.body?.password;
   let resolvedDbName: string | undefined;
 
-  if (rawEmail && password) {
-    try {
-      const userResult = await pool.query(
-        'SELECT * FROM users WHERE LOWER(email) = LOWER($1)',
-        [rawEmail]
-      );
-      if (userResult.rows.length > 0) {
-        const user = userResult.rows[0];
-        resolvedDbName = user.name;
-        const passwordColumn = user.password_hash !== undefined ? 'password_hash' : 'password';
-        const storedPasswordHash = user[passwordColumn];
+  // Fail closed: a token is only issued after a real account's password checks out.
+  if (!rawEmail || !password) {
+    return res.status(400).json({ error: 'Email and password are required.' });
+  }
 
-        if (storedPasswordHash) {
-          const isPasswordValid = await verifyPassword(password, storedPasswordHash);
-          if (!isPasswordValid) {
-            return res.status(401).json({ error: 'Incorrect password. Please try again.' });
-          }
-        }
-      }
-    } catch (err) {
-      console.error('Password validation error during SSO/Login:', err);
+  try {
+    const userResult = await pool.query(
+      'SELECT * FROM users WHERE LOWER(email) = LOWER($1)',
+      [rawEmail]
+    );
+    if (userResult.rows.length === 0) {
+      return res.status(401).json({ error: 'Incorrect email or password.' });
     }
+
+    const user = userResult.rows[0];
+    resolvedDbName = user.name;
+    const storedPasswordHash = user.password_hash ?? user.password;
+
+    if (!storedPasswordHash || !(await verifyPassword(password, storedPasswordHash))) {
+      return res.status(401).json({ error: 'Incorrect email or password.' });
+    }
+  } catch (err) {
+    console.error('Password validation error during SSO/Login:', err);
+    return res.status(500).json({ error: 'Unable to verify your password right now. Please try again.' });
   }
 
   req.body = {
@@ -2379,6 +2503,7 @@ app.delete(
   authorizeMarketplaceUser({ allowedRoles: ALLOWED_MARKETPLACE_ROLES }),
   handleDeleteListing
 );
+
 // Helper: resolve or create a Prisma User row so userId foreign keys always match NeonDB
 async function resolvePrismaUser(rawIdentifier: string) {
   const clean = String(rawIdentifier || 'nadhirah.michael-ho01@student.csulb.edu').trim();
@@ -2419,8 +2544,12 @@ app.get(['/api/v1/events', '/api/events'], async (_req, res) => {
     });
 
     const formatted = dbEvents.map((ev) => {
-      const attendees = ev.rsvps.flatMap((r) =>
-        [r.userId, r.user?.email?.toLowerCase()].filter(Boolean) as string[]
+      const attendees = Array.from(
+        new Set(
+          ev.rsvps.flatMap((r) =>
+            [r.userId, r.user?.email?.toLowerCase()].filter(Boolean) as string[]
+          )
+        )
       );
       return {
         id: ev.id,
@@ -2570,6 +2699,82 @@ app.post(['/api/v1/events/:id/rsvp', '/api/events/:id/rsvp'], async (req, res) =
   }
 });
 
+// POST exit/cancel RSVP for a CampusEvent -> only succeeds if user has an EventRSVP
+app.post(['/api/v1/events/:id/exit', '/api/events/:id/exit'], async (req, res) => {
+  try {
+    const eventId = String(req.params.id || '').trim();
+    const rawUser = req.body?.email || req.body?.userId || getUserEmailFromReq(req);
+    const dbUser = await resolvePrismaUser(rawUser);
+
+    const campusEvent = await prisma.campusEvent.findUnique({
+      where: { id: eventId },
+    });
+    if (!campusEvent) {
+      return res.status(404).json({ error: 'Campus event not found in database.' });
+    }
+
+    const deleted = await prisma.eventRSVP.deleteMany({
+      where: {
+        eventId: campusEvent.id,
+        userId: dbUser.id,
+      },
+    });
+
+    if (deleted.count === 0) {
+      return res.status(400).json({ error: 'You are not RSVPed for this event.' });
+    }
+
+    return res.json({
+      success: true,
+      message: `Exited ${campusEvent.eventName}`,
+    });
+  } catch (err: any) {
+    console.error('Event Exit DB Error:', err);
+    return res.status(500).json({ error: 'Failed to remove RSVP in NeonDB.' });
+  }
+});
+
+// POST exit/leave a Club -> only succeeds if user has a ClubMember record
+app.post(['/api/v1/clubs/:clubId/exit', '/api/clubs/:clubId/exit'], async (req, res) => {
+  try {
+    const clubId = String(req.params.clubId || '').trim();
+    const rawUser = String(req.body?.email || req.body?.userId || getUserEmailFromReq(req) || '').trim();
+    const dbUser = await resolvePrismaUser(rawUser);
+
+    const club = await prisma.club.findUnique({ where: { id: clubId } });
+    if (!club) {
+      return res.status(404).json({ error: 'Club not found in database.' });
+    }
+
+    const candidateUserIds = Array.from(
+      new Set(
+        [dbUser.id, dbUser.email, rawUser, rawUser.toLowerCase()]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      )
+    );
+
+    const deleted = await prisma.clubMember.deleteMany({
+      where: {
+        clubId: club.id,
+        userId: { in: candidateUserIds },
+      },
+    });
+
+    if (deleted.count === 0) {
+      return res.status(400).json({ error: 'You are not registered for this club.' });
+    }
+
+    return res.json({
+      success: true,
+      message: `Exited ${club.name}`,
+    });
+  } catch (err: any) {
+    console.error('Club Exit DB Error:', err);
+    return res.status(500).json({ error: 'Failed to leave club in NeonDB.' });
+  }
+});
+
 // GET all Clubs + ClubMembers + ClubEvents from NeonDB
 app.get(['/api/v1/clubs', '/api/clubs'], async (_req, res) => {
   try {
@@ -2582,8 +2787,51 @@ app.get(['/api/v1/clubs', '/api/clubs'], async (_req, res) => {
       orderBy: { createdAt: 'asc' },
     });
 
+    const memberUserIds = Array.from(
+      new Set(
+        dbClubs.flatMap((c) => c.members.map((m) => m.userId).filter(Boolean))
+      )
+    );
+
+    const emailByUserId = new Map<string, string>();
+    if (memberUserIds.length > 0) {
+      const prismaUsers = await prisma.user.findMany({
+        where: {
+          OR: [
+            { id: { in: memberUserIds } },
+            { email: { in: memberUserIds.map((id) => id.toLowerCase()) } },
+          ],
+        },
+        select: { id: true, email: true },
+      });
+      for (const u of prismaUsers) {
+        if (u.id && u.email) emailByUserId.set(u.id, u.email.toLowerCase());
+        if (u.email) emailByUserId.set(u.email.toLowerCase(), u.email.toLowerCase());
+      }
+
+      const pgUsers = await pool.query(
+        `SELECT id, email FROM users WHERE id = ANY($1::text[]) OR LOWER(email) = ANY($2::text[])`,
+        [memberUserIds, memberUserIds.map((id) => id.toLowerCase())]
+      );
+      for (const row of pgUsers.rows) {
+        if (row.id && row.email && !emailByUserId.has(row.id)) {
+          emailByUserId.set(row.id, row.email.toLowerCase());
+        }
+        if (row.email && !emailByUserId.has(row.email.toLowerCase())) {
+          emailByUserId.set(row.email.toLowerCase(), row.email.toLowerCase());
+        }
+      }
+    }
+
     const formatted = dbClubs.map((c) => {
       const nextEvent = c.events[0];
+      const memberEmails = Array.from(
+        new Set(
+          c.members.flatMap((m) =>
+            [m.userId, emailByUserId.get(m.userId)].filter(Boolean) as string[]
+          )
+        )
+      );
       return {
         id: c.id,
         name: c.name,
@@ -2602,6 +2850,7 @@ app.get(['/api/v1/clubs', '/api/clubs'], async (_req, res) => {
           : 'Weekly Campus Meetup',
         location: nextEvent?.location || 'CSULB Campus',
         members: c.members,
+        memberEmails,
         events: c.events,
       };
     });
@@ -2613,50 +2862,172 @@ app.get(['/api/v1/clubs', '/api/clubs'], async (_req, res) => {
   }
 });
 
-// POST create a new Club (+ optional initial ClubEvent & ADMIN ClubMember) in NeonDB
+
+// POST create a new Club AND an initial ClubEvent (+ ADMIN ClubMember) in NeonDB
 app.post(['/api/v1/clubs', '/api/clubs'], async (req, res) => {
   try {
-    const { name, description, category, discordUrl, eventTitle, eventStartsAt, eventLocation, userId, email } =
-      req.body || {};
+    const {
+      name,
+      orgName,
+      description,
+      category,
+      discordUrl,
+      eventTitle,
+      eventStartsAt,
+      eventLocation,
+      initialEvent,
+      userId,
+      email,
+    } = req.body || {};
 
-    if (!name || !category) {
+    const cleanName = String(name || orgName || '').trim();
+    const cleanCategory = String(category || 'Academic / Student Org').trim();
+
+    if (!cleanName || !cleanCategory) {
       return res.status(400).json({ error: 'Club name and category are required.' });
     }
 
+    const nestedEvent = initialEvent && typeof initialEvent === 'object' ? initialEvent : {};
+    const resolvedEventTitle = String(
+      eventTitle || nestedEvent.title || nestedEvent.eventName || `${cleanName} Kickoff Meetup`
+    ).trim();
+    const rawStartInput =
+      eventStartsAt || nestedEvent.startsAt || nestedEvent.eventDate || null;
+    const parsedStart = rawStartInput ? new Date(rawStartInput) : new Date(Date.now() + 86400000);
+    const resolvedEventLocation = String(
+      eventLocation || nestedEvent.location || 'CSULB USU'
+    ).trim();
+
     const dbUser = await resolvePrismaUser(email || userId || getUserEmailFromReq(req));
 
-    const createdClub = await prisma.club.create({
-      data: {
-        name: String(name).trim(),
-        description: String(description || 'CSULB student organization').trim(),
-        category: String(category).trim(),
-        discordUrl: discordUrl ? String(discordUrl).trim() : null,
-        isActive: true,
-        members: {
-          create: {
-            userId: dbUser.id,
-            role: 'ADMIN',
+    const { createdClub, createdClubEvent } = await prisma.$transaction(async (tx) => {
+      const club = await tx.club.create({
+        data: {
+          name: cleanName,
+          description: String(description || 'CSULB student organization').trim(),
+          category: cleanCategory,
+          discordUrl: discordUrl ? String(discordUrl).trim() : null,
+          isActive: true,
+          members: {
+            create: {
+              userId: dbUser.id,
+              role: 'ADMIN',
+            },
           },
         },
-        ...(eventTitle
-          ? {
-              events: {
-                create: {
-                  title: String(eventTitle).trim(),
-                  startsAt: eventStartsAt ? new Date(eventStartsAt) : new Date(Date.now() + 86400000),
-                  location: String(eventLocation || 'CSULB USU').trim(),
-                },
-              },
-            }
-          : {}),
-      },
-      include: { members: true, events: true },
+        include: { members: true },
+      });
+
+      const clubEvent = await tx.clubEvent.create({
+        data: {
+          clubId: club.id,
+          title: resolvedEventTitle,
+          startsAt: Number.isNaN(parsedStart.getTime())
+            ? new Date(Date.now() + 86400000)
+            : parsedStart,
+          location: resolvedEventLocation,
+        },
+      });
+
+      return {
+        createdClub: { ...club, events: [clubEvent] },
+        createdClubEvent: clubEvent,
+      };
     });
 
-    return res.status(201).json({ success: true, club: createdClub });
+    return res.status(201).json({
+      success: true,
+      club: createdClub,
+      clubEvent: createdClubEvent,
+      event: createdClubEvent,
+    });
   } catch (err: any) {
     console.error('Create Club Error:', err);
-    return res.status(500).json({ error: 'Failed to create club in NeonDB.' });
+    return res.status(500).json({ error: 'Failed to create club and club event in NeonDB.' });
+  }
+});
+
+// POST standalone ClubEvent creation (exact match, partial match, or auto-creates Club if missing)
+app.post(['/api/v1/club-events', '/api/club-events'], async (req, res) => {
+  try {
+    const {
+      clubId,
+      orgName,
+      name,
+      title,
+      eventName,
+      startsAt,
+      eventDate,
+      location,
+      category,
+      discordUrl,
+      email,
+      userId,
+    } = req.body || {};
+
+    const resolvedTitle = String(title || eventName || '').trim();
+    if (!resolvedTitle) {
+      return res.status(400).json({ error: 'Club event title is required.' });
+    }
+
+    let resolvedClubId = clubId ? String(clubId).trim() : '';
+    const lookupName = String(orgName || name || '').trim();
+
+    if (!resolvedClubId) {
+      if (!lookupName) {
+        return res.status(400).json({ error: 'clubId or club/orgName is required.' });
+      }
+
+      let foundClub = await prisma.club.findFirst({
+        where: { name: { equals: lookupName, mode: 'insensitive' } },
+      });
+
+      if (!foundClub) {
+        foundClub = await prisma.club.findFirst({
+          where: { name: { contains: lookupName, mode: 'insensitive' } },
+        });
+      }
+
+      if (!foundClub) {
+        const dbUser = await resolvePrismaUser(email || userId || getUserEmailFromReq(req));
+        foundClub = await prisma.club.create({
+          data: {
+            name: lookupName,
+            description: 'CSULB student organization',
+            category: category ? String(category).trim() : 'Academic / Student Org',
+            discordUrl: discordUrl ? String(discordUrl).trim() : null,
+            isActive: true,
+            members: {
+              create: {
+                userId: dbUser.id,
+                role: 'ADMIN',
+              },
+            },
+          },
+        });
+      }
+
+      resolvedClubId = foundClub.id;
+    }
+
+    const rawStart = startsAt || eventDate;
+    const parsedStart = rawStart ? new Date(rawStart) : new Date(Date.now() + 86400000);
+
+    const clubEvent = await prisma.clubEvent.create({
+      data: {
+        clubId: resolvedClubId,
+        title: resolvedTitle,
+        startsAt: Number.isNaN(parsedStart.getTime())
+          ? new Date(Date.now() + 86400000)
+          : parsedStart,
+        location: String(location || 'CSULB Campus').trim(),
+      },
+    });
+
+    return res.status(201).json({ success: true, clubEvent, event: clubEvent });
+  } catch (err: any) {
+    console.error('Create ClubEvent Error:', err);
+    return res.status(500).json({ error: 'Failed to create club event in NeonDB.' });
   }
 });
 
@@ -2746,6 +3117,52 @@ app.post(['/api/v1/clubs/:clubId/events', '/api/clubs/:clubId/events'], async (r
   }
 });
 
+// POST exit/leave a Club -> deletes ClubMember row from NeonDB
+app.post(['/api/v1/clubs/:clubId/exit', '/api/clubs/:clubId/exit'], async (req, res) => {
+  try {
+    const clubId = String(req.params.clubId || '').trim();
+    const rawUser = req.body?.email || req.body?.userId || getUserEmailFromReq(req);
+    const dbUser = await resolvePrismaUser(rawUser);
+
+    const club = await prisma.club.findUnique({ where: { id: clubId } });
+    if (!club) {
+      return res.status(404).json({ error: 'Club not found in database.' });
+    }
+
+    await prisma.clubMember.deleteMany({
+      where: {
+        clubId: club.id,
+        userId: dbUser.id,
+      },
+    });
+
+    return res.json({
+      success: true,
+      message: `Exited ${club.name}`,
+    });
+  } catch (err: any) {
+    console.error('Club Exit DB Error:', err);
+    return res.status(500).json({ error: 'Failed to leave club in NeonDB.' });
+  }
+});
+
+// DELETE a Club -> removes related members/events/reports and deletes Club from NeonDB
+app.delete(['/api/v1/clubs/:clubId', '/api/clubs/:clubId'], async (req, res) => {
+  try {
+    const clubId = String(req.params.clubId || '').trim();
+    await prisma.$transaction([
+      prisma.clubMember.deleteMany({ where: { clubId } }),
+      prisma.clubEvent.deleteMany({ where: { clubId } }),
+      prisma.brokenClubLinkReport.deleteMany({ where: { clubId } }),
+      prisma.club.delete({ where: { id: clubId } }),
+    ]);
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('Delete Club DB Error:', err);
+    return res.status(500).json({ error: 'Failed to delete club in NeonDB.' });
+  }
+});
+
 // POST report a broken club link -> inserts into BrokenClubLinkReport in NeonDB
 app.post(['/api/v1/clubs/:clubId/report-link', '/api/clubs/:clubId/report-link'], async (req, res) => {
   try {
@@ -2771,6 +3188,7 @@ app.post(['/api/v1/clubs/:clubId/report-link', '/api/clubs/:clubId/report-link']
     return res.status(500).json({ error: 'Failed to save broken link report in NeonDB.' });
   }
 });
+
 // Mount Phase 2 routers under /api/v1 (after explicit marketplace_listings routes so existing behavior stays intact)
 app.use('/api/v1', marketplaceRouter);
 app.use('/api/v1', routes);
@@ -2981,8 +3399,146 @@ app.post('/api/rewards/redeem', async (req: any, res: any) => {
   });
 });
 
+// Use Case #9: Geofenced Food Broadcasts & Beach Bites Alerts
+app.get('/api/v1/food-alerts', (req, res) => {
+  const zoneId = String(req.query.zoneId || 'library');
+  const now = Date.now();
 
+  const catalog = [
+    {
+      id: 'bb-usu-1',
+      name: 'Beach Bites: Leftover Catering @ USU Ballroom',
+      type: 'Beach Bites',
+      zoneId: 'usu',
+      locationLabel: 'USU East Patio',
+      distanceMeters: 85,
+      expiresAt: new Date(now + 45 * 60 * 1000).toISOString(),
+      description: 'Free boxed meals and snacks for CSULB students.',
+      perksOrHours: 'Claim while supplies last',
+    },
+    {
+      id: 'ft-ecs-1',
+      name: 'Seoul Street Taco Truck',
+      type: 'Food Truck',
+      zoneId: 'engineering-ecs',
+      locationLabel: 'ECS Courtyard Curb',
+      distanceMeters: 120,
+      description: 'Tacos, loaded fries, and iced drinks.',
+      perksOrHours: '11:00 AM – 2:30 PM',
+    },
+    {
+      id: 'rest-uhc-1',
+      name: 'Outpost Grill & Coffee',
+      type: 'Restaurant',
+      zoneId: 'horn-center',
+      locationLabel: 'Horn Center Ground Level',
+      distanceMeters: 95,
+      description: 'Coffee, breakfast burritos, and sandwiches.',
+      perksOrHours: '7:30 AM – 5:00 PM',
+    },
+  ];
 
+  const items = catalog.filter(
+    (item) =>
+      item.zoneId === zoneId &&
+      (!item.expiresAt || new Date(item.expiresAt).getTime() > now)
+  );
+
+  return res.json({ zoneId, items });
+});
+
+// Use Case #10: Live Study Spot Crowd-Density Verification
+app.get('/api/v1/study-spots/crowdedness', (_req, res) => {
+  const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return res.json({
+    spots: [
+      {
+        id: 'university-library',
+        name: 'University Library',
+        zoneId: 'library',
+        floorOrArea: 'Floors 1–4 Quiet & Group Zones',
+        occupancyPercent: 68,
+        crowdLevel: 'Moderate',
+        lastUpdated: nowLabel,
+        notes: '4th floor has open individual desks; 2nd floor group tables filling up.',
+      },
+      {
+        id: 'horn-center',
+        name: 'Horn Center',
+        zoneId: 'horn-center',
+        floorOrArea: 'Undergraduate Success & Study Labs',
+        occupancyPercent: 34,
+        crowdLevel: 'Quiet',
+        lastUpdated: nowLabel,
+        notes: 'Plenty of seating and power outlets available.',
+      },
+      {
+        id: 'usu',
+        name: 'USU',
+        zoneId: 'usu',
+        floorOrArea: 'Student Union Lounges & Study Nooks',
+        occupancyPercent: 89,
+        crowdLevel: 'Busy',
+        lastUpdated: nowLabel,
+        notes: 'High foot traffic near dining and lounge areas.',
+      },
+    ],
+  });
+});
+
+app.get('/api/v1/food-alerts', async (req, res) => {
+  try {
+    const zoneId = String(req.query?.zoneId || 'library').trim();
+    const { rows } = await pool.query(
+      `
+      SELECT
+        id,
+        name,
+        type,
+        zone_id AS "zoneId",
+        location_label AS "locationLabel",
+        distance_meters AS "distanceMeters",
+        expires_at AS "expiresAt",
+        description,
+        perks_or_hours AS "perksOrHours"
+      FROM food_alerts
+      WHERE is_active = TRUE AND zone_id = $1
+      ORDER BY distance_meters ASC
+      `,
+      [zoneId]
+    );
+
+    return res.json({ items: rows });
+  } catch (err) {
+    console.error('Fetch Food Alerts DB Error:', err);
+    return res.status(500).json({ error: 'Failed to load food alerts from NeonDB.' });
+  }
+});
+
+app.get('/api/v1/study-spots/crowdedness', async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `
+      SELECT
+        id,
+        name,
+        zone_id AS "zoneId",
+        floor_or_area AS "floorOrArea",
+        occupancy_percent AS "occupancyPercent",
+        crowd_level AS "crowdLevel",
+        last_updated AS "lastUpdated",
+        notes
+      FROM study_spots
+      ORDER BY name ASC
+      `
+    );
+
+    return res.json({ spots: rows });
+  } catch (err) {
+    console.error('Fetch Study Spots DB Error:', err);
+    return res.status(500).json({ error: 'Failed to load study spots from NeonDB.' });
+  }
+});
 io.on('connection', (socket: Socket) => {
   const connectedUser = socket.data.user || {};
   console.log(

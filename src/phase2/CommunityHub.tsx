@@ -16,6 +16,24 @@ interface HubListing extends Listing {
   description?: string;
 }
 
+interface HubEvent {
+  id: string;
+  eventName: string;
+  eventDate: string;
+  location: string;
+  orgName: string;
+  attendees?: string[];
+}
+
+interface HubClub {
+  id: string;
+  orgName: string;
+  category: string;
+  meeting: string;
+  discordLink: string;
+  isMember?: boolean;
+}
+
 const HUB_LISTINGS_STORAGE_KEY = 'csulb_community_hub_listings_v1';
 
 const INITIAL_LISTINGS: HubListing[] = [
@@ -25,6 +43,16 @@ const INITIAL_LISTINGS: HubListing[] = [
   { id: '4', title: 'iPad Air w/ pencil', price: 400, condition: 'Like New', category: 'electronics', safeMeetupZoneId: 'zone-up-lobby', status: 'ACTIVE', imageUrl: 'https://via.placeholder.com/120', sellerId: 'seller4', sellerName: 'Random User' },
   { id: '5', title: 'Cap and Gown', price: 0, condition: 'Used once', category: 'other', safeMeetupZoneId: 'zone-usu-desk', status: 'SOLD', imageUrl: 'https://via.placeholder.com/120', sellerId: 'seller5', sellerName: 'Morgan' },
   { id: '6', title: 'Flat Screen Tv', price: 80, condition: 'Good', category: 'furniture', safeMeetupZoneId: 'zone-library-plaza', status: 'ACTIVE', imageUrl: 'https://via.placeholder.com/120', sellerId: 'seller6', sellerName: 'Chris' },
+];
+
+const DEFAULT_EVENTS: HubEvent[] = [
+  { id: 'ev1', eventName: 'Week of Welcome', eventDate: 'Sept 2, 2026', location: "Speaker's Lawn", orgName: 'ASI', attendees: [] },
+  { id: 'ev2', eventName: 'Campus Movie Night', eventDate: 'Oct 15, 2026', location: 'USU West Lawn', orgName: 'Beach Events', attendees: [] },
+];
+
+const DEFAULT_CLUBS: HubClub[] = [
+  { id: 'club-acm', orgName: 'ACM CSULB', category: 'Technology', meeting: 'Wednesdays 5:00 PM (ECS 302)', discordLink: 'https://discord.com/invite/zYRBYU2nqD', isMember: false },
+  { id: 'club-ieee', orgName: 'IEEE CSULB', category: 'Engineering', meeting: 'Thursdays 6:00 PM (VEC 112)', discordLink: 'https://discord.com/invite/EWVPk4H', isMember: false },
 ];
 
 function loadInitialHubListings(): HubListing[] {
@@ -72,6 +100,8 @@ export const CommunityHub: React.FC = () => {
   const [marketplaceView, setMarketplaceView] = useState<'browse' | 'create' | 'chat'>('browse');
   const [statusFilter, setStatusFilter] = useState<'ALL' | ListingStatus>('ALL');
   const [listings, setListings] = useState<HubListing[]>(() => loadInitialHubListings());
+  const [events, setEvents] = useState<HubEvent[]>(DEFAULT_EVENTS);
+  const [clubs, setClubs] = useState<HubClub[]>(DEFAULT_CLUBS);
   const [activeListing, setActiveListing] = useState<HubListing | null>(null);
   const [editingListingId, setEditingListingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -109,9 +139,58 @@ export const CommunityHub: React.FC = () => {
     }
   }, [saveHubListings]);
 
+  const fetchCampusEvents = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v1/events');
+      if (!res.ok) return;
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows.length > 0) {
+        setEvents(
+          rows.map((ev: any) => ({
+            id: String(ev.id),
+            eventName: ev.eventName || ev.title || 'Campus Event',
+            eventDate: ev.date || (ev.eventDate ? new Date(ev.eventDate).toLocaleString('en-US') : 'TBD'),
+            location: ev.location || 'CSULB Campus',
+            orgName: ev.organization || ev.orgName || 'CSULB Student Org',
+            attendees: Array.isArray(ev.attendees) ? ev.attendees : [],
+          }))
+        );
+      }
+    } catch (err) {
+      console.error('Failed to fetch campus events:', err);
+    }
+  }, []);
+
+  const fetchClubs = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v1/clubs');
+      if (!res.ok) return;
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows.length > 0) {
+        const me = currentUserEmail.trim().toLowerCase();
+        setClubs(
+          rows.map((c: any) => ({
+            id: String(c.id),
+            orgName: c.orgName || c.name || 'Student Club',
+            category: c.category || 'General',
+            meeting: c.meetingTime || 'Weekly Campus Meetup',
+            discordLink: c.discordLink || c.discordUrl || 'https://discord.gg/csulb',
+            isMember: Array.isArray(c.members)
+              ? c.members.some((m: any) => String(m.userId || '').toLowerCase() === me)
+              : false,
+          }))
+        );
+      }
+    } catch (err) {
+      console.error('Failed to fetch clubs:', err);
+    }
+  }, [currentUserEmail]);
+
   useEffect(() => {
     void fetchMarketplaceListings();
-  }, [fetchMarketplaceListings]);
+    void fetchCampusEvents();
+    void fetchClubs();
+  }, [fetchMarketplaceListings, fetchCampusEvents, fetchClubs]);
 
   useEffect(() => {
     const syncStatuses = () => {
@@ -296,6 +375,7 @@ export const CommunityHub: React.FC = () => {
         body: JSON.stringify({
           eventId,
           userId: userEmail,
+          email: userEmail,
           status: 'Attending',
           eventName,
           eventDate,
@@ -307,6 +387,7 @@ export const CommunityHub: React.FC = () => {
       if (res.ok) {
         alert(`Success! RSVP confirmed for ${eventName}. A confirmation email has been sent to ${userEmail} (+${data.pointsAwarded || 10} Perk Points)! 🎉`);
         fetchRewards(userEmail);
+        void fetchCampusEvents();
       } else {
         alert(data.error || 'You have already RSVPed for this event with this email.');
       }
@@ -314,6 +395,103 @@ export const CommunityHub: React.FC = () => {
       console.error('RSVP Network Error:', err);
       alert('Failed to connect to the campus event server.');
     }
+  };
+
+  const handleExitEvent = async (eventId: string, eventName: string) => {
+    try {
+      const res = await fetch(`/api/v1/events/${encodeURIComponent(eventId)}/exit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: currentUserEmail,
+          userId: currentUserEmail,
+        }),
+      });
+
+      if (res.ok) {
+        alert(`You have exited "${eventName}".`);
+        void fetchCampusEvents();
+        return;
+      }
+    } catch (err) {
+      console.error('Exit Event Error:', err);
+    }
+
+    setEvents((prev) =>
+      prev.map((ev) =>
+        ev.id === eventId
+          ? {
+              ...ev,
+              attendees: (ev.attendees || []).filter(
+                (a) => a.toLowerCase() !== currentUserEmail.toLowerCase()
+              ),
+            }
+          : ev
+      )
+    );
+    alert(`Exited "${eventName}".`);
+  };
+
+  const handleDeleteEvent = async (eventId: string, eventName: string) => {
+    if (!window.confirm(`Delete campus event "${eventName}"?`)) return;
+
+    try {
+      const res = await fetch(`/api/v1/events/${encodeURIComponent(eventId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
+        return;
+      }
+    } catch (err) {
+      console.error('Delete Event Error:', err);
+    }
+
+    setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
+  };
+
+  const handleExitClub = async (clubId: string, clubName: string) => {
+    try {
+      const res = await fetch(`/api/v1/clubs/${encodeURIComponent(clubId)}/exit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: currentUserEmail,
+          userId: currentUserEmail,
+        }),
+      });
+
+      if (res.ok) {
+        alert(`You have exited "${clubName}".`);
+        void fetchClubs();
+        return;
+      }
+    } catch (err) {
+      console.error('Exit Club Error:', err);
+    }
+
+    setClubs((prev) =>
+      prev.map((c) => (c.id === clubId ? { ...c, isMember: false } : c))
+    );
+    alert(`Exited "${clubName}".`);
+  };
+
+  const handleDeleteClub = async (clubId: string, clubName: string) => {
+    if (!window.confirm(`Delete club "${clubName}"?`)) return;
+
+    try {
+      const res = await fetch(`/api/v1/clubs/${encodeURIComponent(clubId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setClubs((prev) => prev.filter((c) => c.id !== clubId));
+        return;
+      }
+    } catch (err) {
+      console.error('Delete Club Error:', err);
+    }
+
+    setClubs((prev) => prev.filter((c) => c.id !== clubId));
   };
 
   const filteredListings =
@@ -367,6 +545,10 @@ export const CommunityHub: React.FC = () => {
                 setMarketplaceView('browse');
                 void fetchMarketplaceListings();
                 setListings((prev) => applyPersistedStatuses(prev));
+              } else if (tab.id === 'events') {
+                void fetchCampusEvents();
+              } else if (tab.id === 'clubs') {
+                void fetchClubs();
               }
             }}
             style={{
@@ -577,21 +759,47 @@ export const CommunityHub: React.FC = () => {
 
         {activeTab === 'events' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '800px', margin: '0 auto' }}>
-            {[
-              { id: 'ev1', eventName: 'Week of Welcome', eventDate: 'Sept 2, 2026', location: "Speaker's Lawn", orgName: 'ASI' },
-              { id: 'ev2', eventName: 'Campus Movie Night', eventDate: 'Oct 15, 2026', location: 'USU West Lawn', orgName: 'Beach Events' },
-            ].map((ev) => (
-              <div key={ev.id} style={{ background: '#FFFFFF', borderRadius: '1.25rem', padding: '20px', border: '1.5px solid #E5E7EB', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            {events.map((ev) => (
+              <div
+                key={ev.id}
+                style={{
+                  background: '#FFFFFF',
+                  borderRadius: '1.25rem',
+                  padding: '20px',
+                  border: '1.5px solid #E5E7EB',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                }}
+              >
                 <div>
                   <h3 style={{ margin: '0 0 6px 0', fontSize: '18px', fontWeight: '900', color: '#002B49' }}>{ev.eventName}</h3>
-                  <p style={{ margin: 0, fontSize: '14px', color: '#4B5563' }}>{ev.eventDate} at {ev.location} Hosted by {ev.orgName}</p>
+                  <p style={{ margin: 0, fontSize: '14px', color: '#4B5563' }}>
+                    {ev.eventDate} at {ev.location} • Hosted by {ev.orgName}
+                  </p>
                 </div>
-                <button
-                  onClick={() => handleRsvp(ev.id, ev.eventName, ev.eventDate)}
-                  style={{ background: '#002B49', color: '#FFC72C', border: 'none', borderRadius: '0.75rem', padding: '12px 20px', fontWeight: '900', cursor: 'pointer', fontSize: '14px' }}
-                >
-                  RSVP Now
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    onClick={() => handleRsvp(ev.id, ev.eventName, ev.eventDate)}
+                    style={{ background: '#002B49', color: '#FFC72C', border: 'none', borderRadius: '0.75rem', padding: '10px 16px', fontWeight: '900', cursor: 'pointer', fontSize: '13px' }}
+                  >
+                    RSVP Now
+                  </button>
+                  <button
+                    onClick={() => handleExitEvent(ev.id, ev.eventName)}
+                    style={{ background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', borderRadius: '0.75rem', padding: '10px 16px', fontWeight: '800', cursor: 'pointer', fontSize: '13px' }}
+                  >
+                    Exit
+                  </button>
+                  <button
+                    onClick={() => handleDeleteEvent(ev.id, ev.eventName)}
+                    style={{ background: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '0.75rem', padding: '10px 16px', fontWeight: '800', cursor: 'pointer', fontSize: '13px' }}
+                  >
+                    Delete
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -599,16 +807,47 @@ export const CommunityHub: React.FC = () => {
 
         {activeTab === 'clubs' && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))', gap: '20px' }}>
-            {[
-              { orgName: 'ACM CSULB', category: 'Technology', meeting: 'Wednesdays 5:00 PM (ECS 302)', discordLink: 'https://discord.com/invite/zYRBYU2nqD' },
-              { orgName: 'IEEE CSULB', category: 'Engineering', meeting: 'Thursdays 6:00 PM (VEC 112)', discordLink: 'https://discord.com/invite/EWVPk4H' },
-            ].map((club, i) => (
-              <div key={i} style={{ background: '#FFFFFF', borderRadius: '1.25rem', padding: '24px', border: '1.5px solid #E5E7EB' }}>
-                <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: '900', color: '#002B49' }}>{club.orgName}</h3>
-                <p style={{ margin: '0 0 14px 0', fontSize: '14px', color: '#4B5563' }}>🕒 {club.meeting}</p>
-                <a href={club.discordLink} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-block', background: '#5865F2', color: '#FFFFFF', padding: '10px 16px', borderRadius: '0.75rem', fontSize: '13px', fontWeight: '800', textDecoration: 'none' }}>
-                  Join Discord Server ↗
-                </a>
+            {clubs.map((club) => (
+              <div
+                key={club.id}
+                style={{
+                  background: '#FFFFFF',
+                  borderRadius: '1.25rem',
+                  padding: '24px',
+                  border: '1.5px solid #E5E7EB',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: '16px',
+                }}
+              >
+                <div>
+                  <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: '900', color: '#002B49' }}>{club.orgName}</h3>
+                  <p style={{ margin: '0 0 8px 0', fontSize: '12px', fontWeight: '800', color: '#6B7280' }}>{club.category}</p>
+                  <p style={{ margin: 0, fontSize: '14px', color: '#4B5563' }}>🕒 {club.meeting}</p>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <a
+                    href={club.discordLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ display: 'inline-block', background: '#5865F2', color: '#FFFFFF', padding: '10px 14px', borderRadius: '0.75rem', fontSize: '13px', fontWeight: '800', textDecoration: 'none' }}
+                  >
+                    Join Discord Server ↗
+                  </a>
+                  <button
+                    onClick={() => handleExitClub(club.id, club.orgName)}
+                    style={{ background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', borderRadius: '0.75rem', padding: '10px 14px', fontSize: '13px', fontWeight: '800', cursor: 'pointer' }}
+                  >
+                    Exit
+                  </button>
+                  <button
+                    onClick={() => handleDeleteClub(club.id, club.orgName)}
+                    style={{ background: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '0.75rem', padding: '10px 14px', fontSize: '13px', fontWeight: '800', cursor: 'pointer' }}
+                  >
+                    Delete
+                  </button>
+                </div>
               </div>
             ))}
           </div>

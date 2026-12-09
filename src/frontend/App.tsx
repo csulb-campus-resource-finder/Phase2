@@ -33,6 +33,15 @@ import {
   persistListingStatus,
 } from '../phase2/marketplace/marketplaceService.js';
 import { fetchSafeMeetupZones } from '../phase2/services/api.js';
+import { FoodAndStudySpotsPanel } from '../components/FoodAndStudySpotsPanel';
+import { CarpoolMatchSearch, type CarpoolMatchProfile } from '../components/CarpoolMatchSearch';
+import { CarpoolPostForm } from '../components/CarpoolPostForm';
+import { CarpoolProfileCard } from '../components/CarpoolProfileCard';
+import {
+  carpoolApi,
+  type CarpoolPost,
+  type CarpoolMatchRequest,
+} from '../phase2/services/carpool.service';
 
 // Dynamically resolves and creates URL references to asset files in src/.
 const logoImage = new URL('../logo.png', import.meta.url).href;
@@ -551,6 +560,7 @@ function RewardsShopView({ profile, onCheckout }: { profile: UserGamificationPro
     </div>
   );
 }
+
 function CampusEventsAndClubsView({
   currentUserEmail,
   onRsvpSuccess,
@@ -578,6 +588,9 @@ function CampusEventsAndClubsView({
   const [newClubCategory, setNewClubCategory] = useState('Academic / Tech');
   const [newClubDesc, setNewClubDesc] = useState('');
   const [newClubDiscord, setNewClubDiscord] = useState('https://discord.com/invite/zYRBYU2nqD');
+  const [newClubEventName, setNewClubEventName] = useState('');
+  const [newClubEventDate, setNewClubEventDate] = useState('2026-12-10T17:00');
+  const [newClubEventLocation, setNewClubEventLocation] = useState('ECS 302');
 
   const loadDbEventsAndClubs = async () => {
     try {
@@ -598,14 +611,17 @@ function CampusEventsAndClubsView({
           const normEmail = currentUserEmail.trim().toLowerCase();
           const alreadyJoined = new Set<string>();
           for (const c of dbClubs) {
-            if (
+            const matchesMemberEmails =
+              Array.isArray(c.memberEmails) &&
+              c.memberEmails.some((e: string) => String(e).toLowerCase() === normEmail);
+            const matchesMembers =
               Array.isArray(c.members) &&
               c.members.some(
                 (m: any) =>
                   String(m.userId || '').toLowerCase() === normEmail ||
-                  String(m.userId || '') === 'ff47816c-a6e9-46af-a1ee-dbeb7890deb9'
-              )
-            ) {
+                  String(m.user?.email || '').toLowerCase() === normEmail
+              );
+            if (matchesMemberEmails || matchesMembers) {
               alreadyJoined.add(c.id);
             }
           }
@@ -631,7 +647,15 @@ function CampusEventsAndClubsView({
       .finally(() => setLoadingLive(false));
   }, [currentUserEmail]);
 
+  const isUserRsvped = (ev: CampusEvent, email: string) => {
+    const normEmail = email.trim().toLowerCase();
+    if (!normEmail) return false;
+    return ev.attendees?.some((a) => String(a).trim().toLowerCase() === normEmail) || false;
+  };
+
   const handleRSVP = async (ev: CampusEvent) => {
+    if (isUserRsvped(ev, currentUserEmail)) return;
+
     try {
       const res = await fetch(`/api/v1/events/${ev.id}/rsvp`, {
         method: 'POST',
@@ -660,34 +684,95 @@ function CampusEventsAndClubsView({
     }
   };
 
+  const handleExitEvent = async (ev: CampusEvent) => {
+    const normEmail = currentUserEmail.trim().toLowerCase();
+    const isRsvped =
+      ev.attendees?.some((a) => String(a).toLowerCase() === normEmail) || false;
+
+    if (!isRsvped) {
+      alert('You must RSVP for this event before you can exit it.');
+      return;
+    }
+
+    const label = ev.eventName ?? ev.title ?? 'Campus Event';
+    try {
+      const res = await fetch(`/api/v1/events/${encodeURIComponent(ev.id)}/exit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserEmail,
+          email: currentUserEmail,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (normEmail) {
+          rewardsEngine.awardPoints(normEmail, -20, `Exited event: ${label}`);
+          onRsvpSuccess();
+        }
+        await loadDbEventsAndClubs();
+        alert(`Exited "${label}". (-20 reward points)`);
+      } else {
+        alert(data.error || 'You have not RSVPed for this event.');
+      }
+    } catch (err) {
+      console.error('Exit event error:', err);
+      alert('Network error exiting event.');
+    }
+  };
+
+  const handleDeleteEvent = async (ev: CampusEvent) => {
+    const label = ev.eventName ?? ev.title ?? 'Campus Event';
+    if (!window.confirm(`Delete campus event "${label}"?`)) return;
+
+    try {
+      const res = await fetch(`/api/v1/events/${encodeURIComponent(ev.id)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+        return;
+      }
+    } catch (err) {
+      console.error('Delete event error:', err);
+    }
+
+    setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+  };
+
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const isoDate = new Date(newEventDate).toISOString();
       const res = await fetch('/api/v1/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orgName: newEventOrg,
+          title: newEventName,
           eventName: newEventName,
-          eventDate: new Date(newEventDate).toISOString(),
+          eventDate: isoDate,
           location: newEventLocation,
         }),
       });
+      const d = await res.json().catch(() => ({}));
       if (res.ok) {
         setNewEventName('');
         setShowAddEvent(false);
         await loadDbEventsAndClubs();
-        alert('Event saved to NeonDB!');
+        alert('Event inserted into CampusEvent table!');
       } else {
-        const d = await res.json();
-        alert(d.error || 'Failed to create event.');
+        alert(d.error || 'Failed to create campus event.');
       }
     } catch {
-      alert('Network error creating event.');
+      alert('Network error creating campus event.');
     }
   };
 
   const handleRegisterClub = async (club: any) => {
+    if (joinedClubIds.has(club.id)) return;
+
+    const clubLabel = club.orgName ?? club.name ?? 'Club';
     try {
       const res = await fetch(`/api/v1/clubs/${club.id}/join`, {
         method: 'POST',
@@ -701,14 +786,17 @@ function CampusEventsAndClubsView({
       const data = await res.json();
 
       if (res.ok) {
-        rewardsEngine.awardPoints(currentUserEmail, 20, `Registered for ${club.name}`);
+        rewardsEngine.awardPoints(currentUserEmail, 20, `Registered for ${clubLabel}`);
         onRsvpSuccess();
         setJoinedClubIds((prev) => new Set(prev).add(club.id));
         await loadDbEventsAndClubs();
         alert(
-          `Successfully registered for ${club.name}! (+20 reward points earned) A confirmation email has been sent to ${currentUserEmail}.`
+          `Successfully registered for ${clubLabel}! (+20 reward points earned) A confirmation email has been sent to ${currentUserEmail}.`
         );
       } else {
+        if (String(data.error || '').toLowerCase().includes('already registered')) {
+          setJoinedClubIds((prev) => new Set(prev).add(club.id));
+        }
         alert(data.error || 'You are already registered for this club.');
       }
     } catch (err) {
@@ -717,31 +805,142 @@ function CampusEventsAndClubsView({
     }
   };
 
+  const handleExitClub = async (club: any) => {
+    if (!joinedClubIds.has(club.id)) {
+      alert('You must register for this club before you can exit it.');
+      return;
+    }
+
+    const clubLabel = club.orgName ?? club.name ?? 'Club';
+    const normEmail = currentUserEmail.trim().toLowerCase();
+
+    try {
+      const res = await fetch(`/api/v1/clubs/${encodeURIComponent(club.id)}/exit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserEmail,
+          email: currentUserEmail,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok) {
+        if (normEmail) {
+          rewardsEngine.awardPoints(normEmail, -20, `Exited ${clubLabel}`);
+          onRsvpSuccess();
+        }
+        setJoinedClubIds((prev) => {
+          const next = new Set(prev);
+          next.delete(club.id);
+          return next;
+        });
+        await loadDbEventsAndClubs();
+        alert(`Exited "${clubLabel}". (-20 reward points)`);
+      } else {
+        alert(data.error || 'You have not registered for this club.');
+      }
+    } catch (err) {
+      console.error('Exit club error:', err);
+      alert('Network error exiting club.');
+    }
+  };
+
+  const handleDeleteClub = async (club: any) => {
+    const clubLabel = club.orgName ?? club.name ?? 'Club';
+    if (!window.confirm(`Delete club "${clubLabel}"?`)) return;
+
+    try {
+      const res = await fetch(`/api/v1/clubs/${encodeURIComponent(club.id)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setClubs((prev) => prev.filter((item) => item.id !== club.id));
+        return;
+      }
+    } catch (err) {
+      console.error('Delete club error:', err);
+    }
+
+    setClubs((prev) => prev.filter((item) => item.id !== club.id));
+  };
+
   const handleCreateClub = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedName = newClubName.trim();
+    const trimmedCategory = newClubCategory.trim();
+    const trimmedDesc = newClubDesc.trim();
+    const trimmedDiscord = newClubDiscord.trim();
+    const eventTitle = newClubEventName.trim() || `${trimmedName} Kickoff Meeting`;
+    const eventIsoDate = new Date(newClubEventDate || Date.now()).toISOString();
+    const eventLocation = newClubEventLocation.trim() || 'ECS 302';
+
+    if (!trimmedName || !trimmedCategory) {
+      alert('Club name and category are required.');
+      return;
+    }
+
     try {
       const res = await fetch('/api/v1/clubs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: newClubName,
-          category: newClubCategory,
-          description: newClubDesc,
-          discordUrl: newClubDiscord,
+          name: trimmedName,
+          orgName: trimmedName,
+          category: trimmedCategory,
+          description: trimmedDesc,
+          discordUrl: trimmedDiscord,
           email: currentUserEmail,
+          createInitialEvent: true,
+          initialEvent: {
+            orgName: trimmedName,
+            title: eventTitle,
+            eventName: eventTitle,
+            startsAt: eventIsoDate,
+            eventDate: eventIsoDate,
+            location: eventLocation,
+          },
         }),
       });
-      if (res.ok) {
-        setNewClubName('');
-        setNewClubDesc('');
-        setNewClubDiscord('');
-        setShowAddClub(false);
-        await loadDbEventsAndClubs();
-        alert('Club created in NeonDB!');
-      } else {
-        const d = await res.json();
+
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
         alert(d.error || 'Failed to create club.');
+        return;
       }
+
+      const createdClubId = d?.club?.id ?? d?.id ?? null;
+      const serverCreatedEvent = Boolean(d?.event || d?.clubEvent || d?.initialEvent);
+
+      if (!serverCreatedEvent) {
+        const evRes = await fetch('/api/v1/club-events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(createdClubId ? { clubId: createdClubId } : {}),
+            orgName: trimmedName,
+            title: eventTitle,
+            eventName: eventTitle,
+            startsAt: eventIsoDate,
+            eventDate: eventIsoDate,
+            location: eventLocation,
+          }),
+        });
+        if (!evRes.ok) {
+          const evErr = await evRes.json().catch(() => ({}));
+          alert(evErr.error || 'Club created, but failed to insert initial ClubEvent.');
+          await loadDbEventsAndClubs();
+          return;
+        }
+      }
+
+      setNewClubName('');
+      setNewClubDesc('');
+      setNewClubDiscord('');
+      setNewClubEventName('');
+      setShowAddClub(false);
+      await loadDbEventsAndClubs();
+      alert('Club and initial ClubEvent created in NeonDB!');
     } catch {
       alert('Network error creating club.');
     }
@@ -758,7 +957,7 @@ function CampusEventsAndClubsView({
         }),
       });
       if (res.ok) {
-        alert(`Reported broken link for ${club.name} to NeonDB.`);
+        alert(`Reported broken link for ${club.name ?? club.orgName} to NeonDB.`);
       }
     } catch {
       alert('Failed to submit link report.');
@@ -783,11 +982,11 @@ function CampusEventsAndClubsView({
       {showAddEvent && (
         <form onSubmit={handleCreateEvent} style={{ background: '#F9FAFB', padding: '16px', borderRadius: '1rem', border: '1px solid #E5E7EB', marginBottom: '20px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
           <input value={newEventName} onChange={(e) => setNewEventName(e.target.value)} placeholder="Event Name" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
-          <input value={newEventOrg} onChange={(e) => setNewEventOrg(e.target.value)} placeholder="Host Organization" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newEventOrg} onChange={(e) => setNewEventOrg(e.target.value)} placeholder="Host Club / Organization" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
           <input type="datetime-local" value={newEventDate} onChange={(e) => setNewEventDate(e.target.value)} required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
           <input value={newEventLocation} onChange={(e) => setNewEventLocation(e.target.value)} placeholder="Location (e.g. ECS 302)" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
           <button type="submit" style={{ background: '#002B49', color: '#FFC72C', border: 'none', borderRadius: '0.5rem', fontWeight: '800', padding: '10px', cursor: 'pointer' }}>
-            Save Event
+            Save Campus Event
           </button>
         </form>
       )}
@@ -808,23 +1007,64 @@ function CampusEventsAndClubsView({
                   👥 {Math.floor((ev.attendees?.length || 0) / 2) || ev.attendees?.length || 0} Students Attending
                 </p>
               </div>
-              <button
-                onClick={() => handleRSVP(ev)}
-                style={{
-                  marginTop: '16px',
-                  width: '100%',
-                  background: isRsvped ? '#10B981' : '#002B49',
-                  color: '#FFFFFF',
-                  border: 'none',
-                  padding: '10px',
-                  borderRadius: '0.75rem',
-                  fontWeight: '800',
-                  cursor: 'pointer',
-                  fontSize: '13px',
-                }}
-              >
-                {isRsvped ? '✓ RSVP Confirmed' : '🎟️ RSVP for Event'}
-              </button>
+              <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={isRsvped}
+                  onClick={() => handleRSVP(ev)}
+                  style={{
+                    width: '100%',
+                    background: isRsvped ? '#10B981' : '#002B49',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    padding: '10px',
+                    borderRadius: '0.75rem',
+                    fontWeight: '800',
+                    cursor: 'pointer',
+                    fontSize: '13px',
+                    opacity: isRsvped ? 0.9 : 1,
+                  }}
+                >
+                  {isRsvped ? '✓ RSVP Confirmed' : '🎟️ RSVP for Event'}
+                </button>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={!isRsvped}
+                    onClick={() => handleExitEvent(ev)}
+                    style={{
+                      flex: 1,
+                      background: isRsvped ? '#FEF3C7' : '#D1D5DB',
+                      color: '#92400E',
+                      border: '1px solid #F59E0B',
+                      padding: '8px',
+                      borderRadius: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                    }}
+                  >
+                    ↩ Exit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteEvent(ev)}
+                    style={{
+                      flex: 1,
+                      background: '#DC2626',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      padding: '8px',
+                      borderRadius: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                    }}
+                  >
+                    🗑️ Delete
+                  </button>
+                </div>
+              </div>
             </div>
           );
         })}
@@ -954,8 +1194,11 @@ function CampusEventsAndClubsView({
           <input value={newClubCategory} onChange={(e) => setNewClubCategory(e.target.value)} placeholder="Category" required style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
           <input value={newClubDesc} onChange={(e) => setNewClubDesc(e.target.value)} placeholder="Short Description" style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
           <input value={newClubDiscord} onChange={(e) => setNewClubDiscord(e.target.value)} placeholder="Discord Invite URL" style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newClubEventName} onChange={(e) => setNewClubEventName(e.target.value)} placeholder="Initial Event Name (optional)" style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input type="datetime-local" value={newClubEventDate} onChange={(e) => setNewClubEventDate(e.target.value)} style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
+          <input value={newClubEventLocation} onChange={(e) => setNewClubEventLocation(e.target.value)} placeholder="Initial Event Location (e.g. ECS 302)" style={{ padding: '10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB' }} />
           <button type="submit" style={{ background: '#002B49', color: '#FFC72C', border: 'none', borderRadius: '0.5rem', fontWeight: '800', padding: '10px', cursor: 'pointer' }}>
-            Save Club
+            Save Club & Event
           </button>
         </form>
       )}
@@ -975,6 +1218,7 @@ function CampusEventsAndClubsView({
               <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <button
                   type="button"
+                  disabled={isJoined}
                   onClick={() => handleRegisterClub(club)}
                   style={{
                     width: '100%',
@@ -984,12 +1228,50 @@ function CampusEventsAndClubsView({
                     padding: '10px',
                     borderRadius: '0.75rem',
                     fontWeight: '800',
-                    cursor: 'pointer',
+                    cursor: isJoined ? 'not-allowed' : 'pointer',
                     fontSize: '13px',
                   }}
                 >
                   {isJoined ? '✓ Registered Member' : '✅ Register for Club'}
                 </button>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={!isJoined}
+                    onClick={() => handleExitClub(club)}
+                    style={{
+                      flex: 1,
+                      background: isJoined ? '#FEF3C7' : '#D1D5DB',
+                      color: isJoined ? '#92400E' : '#6B7280',
+                      border: '1px solid #F59E0B',
+                      padding: '8px',
+                      borderRadius: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                    }}
+                  >
+                    ↩ Exit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isJoined}
+                    onClick={() => handleDeleteClub(club)}
+                    style={{
+                      flex: 1,
+                      background: isJoined ? '#DC2626' : '#D1D5DB',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      padding: '8px',
+                      borderRadius: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                    }}
+                  >
+                    🗑️ Delete
+                  </button>
+                </div>
                 <a
                   href={
                     club.discordLink ??
@@ -1337,7 +1619,6 @@ function PostgresMarketplaceFeed({
                         ? item.sellerId
                         : 'nadhirah.michael-ho01@student.csulb.edu')}
                     </p>
-                    
                   </div>
                 </div>
                 <div style={{ padding: '0 16px 16px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -1708,7 +1989,9 @@ export default function App() {
   const [currentSellerId, setCurrentSellerId] = useState<string>('');
 
   // Navigation & Form Toggle states
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'map' | 'indoor' | 'directory' | 'marketplace' | 'events' | 'study-groups' | 'rewards' | 'profile' | 'about'>('dashboard');
+  const [activeTab, setActiveTab] = useState<
+    'dashboard' | 'schedule' | 'map' | 'indoor' | 'directory' | 'marketplace' | 'events' | 'study-groups' | 'carpool' | 'rewards' | 'profile' | 'about'
+  >('dashboard');
   const [showManualForm, setShowManualForm] = useState(false);
   const [showOcrUploader, setShowOcrUploader] = useState(false);
   const [showIcsUploader, setShowIcsUploader] = useState(false);
@@ -1719,47 +2002,25 @@ export default function App() {
   const [marketplaceRefreshKey, setMarketplaceRefreshKey] = useState(0);
   const [activeChatListing, setActiveChatListing] = useState<Listing | null>(null);
 
+  // Carpool state
+  const [carpoolPosts, setCarpoolPosts] = useState<CarpoolPost[]>([]);
+  const [loadingCarpoolPosts, setLoadingCarpoolPosts] = useState<boolean>(false);
+  const [carpoolError, setCarpoolError] = useState<string | null>(null);
+  const [showCreateCarpoolForm, setShowCreateCarpoolForm] = useState<boolean>(false);
+  const [selectedCarpoolMatch, setSelectedCarpoolMatch] = useState<CarpoolMatchProfile | null>(null);
+  const [requestingPostId, setRequestingPostId] = useState<string | null>(null);
+  const [submittedRequestsByPost, setSubmittedRequestsByPost] = useState<
+    Record<string, CarpoolMatchRequest[]>
+  >({});
+
   useEffect(() => {
-    const storedToken = localStorage.getItem('sso_token');
-    const storedUser = localStorage.getItem('sso_user');
-
-    if (!storedToken || !storedUser) {
-      localStorage.removeItem('sso_token');
-      localStorage.removeItem('token');
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(storedUser);
-      if (!parsed?.email) {
-        localStorage.removeItem('sso_token');
-        localStorage.removeItem('token');
-        localStorage.removeItem('sso_user');
-        return;
-      }
-
-      if (!parsed.name || parsed.name === 'Updated Name') {
-        parsed.name = parsed.username || parsed.email.split('@')[0] || 'Student';
-        localStorage.setItem('sso_user', JSON.stringify(parsed));
-      }
-
-      setToken(storedToken);
-      setUser(parsed);
-      if (parsed.id) {
-        setCurrentSellerId(String(parsed.id).trim().toLowerCase());
-      }
-      if (parsed.email && parsed.role) {
-        setCurrentUserAccount({
-          email: parsed.email,
-          username: parsed.username || parsed.name || parsed.email.split('@')[0],
-          role: parsed.role,
-        });
-      }
-    } catch {
-      localStorage.removeItem('sso_token');
-      localStorage.removeItem('token');
-      localStorage.removeItem('sso_user');
-    }
+    localStorage.removeItem('sso_token');
+    localStorage.removeItem('token');
+    localStorage.removeItem('sso_user');
+    setToken(null);
+    setUser(null);
+    setCurrentUserAccount(null);
+    setCurrentSellerId('');
   }, []);
 
   useEffect(() => {
@@ -1787,9 +2048,13 @@ export default function App() {
     };
   }, []);
 
-  const activeSession = getActiveMarketplaceSession();
-  const effectiveEmail = (user?.email || currentUserAccount?.email || activeSession?.email || '').trim().toLowerCase();
-  const effectiveRole = (user?.role || currentUserAccount?.role || activeSession?.role || '').trim();
+  const activeSession = token ? getActiveMarketplaceSession() : null;
+  const effectiveEmail = token
+    ? (user?.email || currentUserAccount?.email || activeSession?.email || '').trim().toLowerCase()
+    : '';
+  const effectiveRole = token
+    ? (user?.role || currentUserAccount?.role || activeSession?.role || '').trim()
+    : '';
 
   useEffect(() => {
     const knownSellerIdMap: Record<string, string> = {
@@ -1833,16 +2098,61 @@ export default function App() {
     rewardsEngine.getProfile(effectiveEmail || 'guest')
   );
 
+  // 1. Put applyPointsUpdate right here (before the csulb:points-updated useEffect)
+  const applyPointsUpdate = React.useCallback(
+    (
+      email: string,
+      updater?: (current: UserGamificationProfile) => UserGamificationProfile
+    ) => {
+      const normalizedEmail = email.trim().toLowerCase();
+      if (!normalizedEmail) return;
+
+      const baseProfile = rewardsEngine.getProfile(normalizedEmail);
+      const nextProfile = updater ? updater({ ...baseProfile }) : { ...baseProfile };
+
+      setUserProfile(nextProfile);
+      try {
+        localStorage.setItem(
+          `csulb_perk_points_${normalizedEmail}`,
+          String(nextProfile.points)
+        );
+        window.dispatchEvent(new Event('csulb:points-updated'));
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     const refreshPoints = () => {
       if (effectiveEmail) {
-        setUserProfile({ ...rewardsEngine.getProfile(effectiveEmail) });
+        applyPointsUpdate(effectiveEmail);
       }
     };
     refreshPoints();
     window.addEventListener('csulb:points-updated', refreshPoints);
     return () => window.removeEventListener('csulb:points-updated', refreshPoints);
-  }, [effectiveEmail]);
+  }, [effectiveEmail, applyPointsUpdate]);
+
+  const loadCarpoolPosts = React.useCallback(async () => {
+    setLoadingCarpoolPosts(true);
+    setCarpoolError(null);
+    try {
+      const posts = await carpoolApi.searchPosts({});
+      setCarpoolPosts(Array.isArray(posts) ? posts : []);
+    } catch (err) {
+      setCarpoolError(err instanceof Error ? err.message : 'Failed to load carpool posts.');
+    } finally {
+      setLoadingCarpoolPosts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'carpool') {
+      void loadCarpoolPosts();
+    }
+  }, [activeTab, loadCarpoolPosts]);
 
   const syncAuthenticatedUser = (payload: any, fallbackEmail?: string) => {
     const tokenValue = payload?.token || payload?.accessToken;
@@ -1974,6 +2284,8 @@ export default function App() {
     setCurrentSellerId('');
     setShowAuthModal(false);
     setActiveChatListing(null);
+    setShowCreateCarpoolForm(false);
+    setSelectedCarpoolMatch(null);
   };
 
   const handleSyncSuccess = () => {
@@ -1991,27 +2303,52 @@ export default function App() {
     setActiveChatListing(listing);
   };
 
+  // 2. Put the three handlers right here (after handleOpenChat and before the `if (!token && ...)` return)
   const handleListingCreated = () => {
     setShowCreateListingForm(false);
     setMarketplaceRefreshKey((prev) => prev + 1);
-    if (effectiveEmail) {
-      const nextProfile = { ...rewardsEngine.getProfile(effectiveEmail) };
-      setUserProfile(nextProfile);
-      try {
-        localStorage.setItem(`csulb_perk_points_${effectiveEmail}`, String(nextProfile.points));
-        window.dispatchEvent(new Event('csulb:points-updated'));
-      } catch {}
-    }
+    if (effectiveEmail) applyPointsUpdate(effectiveEmail);
   };
 
   const handleRsvpUpdated = () => {
+    if (effectiveEmail) applyPointsUpdate(effectiveEmail);
+  };
+
+  const handleCarpoolPostCreated = (created: CarpoolPost) => {
+    setCarpoolPosts((prev) => [created, ...prev]);
+    setShowCreateCarpoolForm(false);
     if (effectiveEmail) {
-      const nextProfile = { ...rewardsEngine.getProfile(effectiveEmail) };
-      setUserProfile(nextProfile);
-      try {
-        localStorage.setItem(`csulb_perk_points_${effectiveEmail}`, String(nextProfile.points));
-        window.dispatchEvent(new Event('csulb:points-updated'));
-      } catch {}
+      rewardsEngine.awardPoints(effectiveEmail, 15, 'Published a carpool post');
+      applyPointsUpdate(effectiveEmail);
+    }
+  };
+
+  const handleRequestCarpoolMatch = async (post: CarpoolPost) => {
+    if (!effectiveEmail) {
+      alert('Please sign in with your CSULB email to request a carpool match.');
+      return;
+    }
+
+    const requesterId = currentSellerId || effectiveEmail;
+    const requesterName =
+      user?.name || user?.username || currentUserAccount?.username || effectiveEmail.split('@')[0];
+
+    setRequestingPostId(post.id);
+    try {
+      const createdRequest = await carpoolApi.requestMatch(
+        post.id,
+        requesterId,
+        requesterName
+      );
+      setSubmittedRequestsByPost((prev) => ({
+        ...prev,
+        [post.id]: [...(prev[post.id] ?? []), createdRequest],
+      }));
+      alert(`Match request sent to ${post.displayName} (Status: ${createdRequest.status}).`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to send carpool match request.');
+    } finally {
+      setRequestingPostId(null);
     }
   };
 
@@ -2039,19 +2376,16 @@ export default function App() {
       });
       const data = await res.json();
       if (res.ok && data.profile) {
-        const nextProfile = data.profile;
-        setUserProfile(nextProfile);
-        try {
-          localStorage.setItem(`csulb_perk_points_${effectiveEmail}`, String(nextProfile.points));
-          window.dispatchEvent(new Event('csulb:points-updated'));
-        } catch {}
+        applyPointsUpdate(effectiveEmail, () => data.profile);
         alert(data.message || `Redeemed "${item.name}"! Check your email for confirmation.`);
         return;
       }
-    } catch {}
+    } catch {
+      // Fall back to local engine if offline/unreachable
+    }
 
     const localRes = rewardsEngine.purchaseItem(effectiveEmail, itemId);
-    setUserProfile({ ...localRes.profile });
+    applyPointsUpdate(effectiveEmail, () => localRes.profile);
     alert(localRes.message);
   };
 
@@ -2551,6 +2885,9 @@ export default function App() {
         <button onClick={() => setActiveTab('study-groups')} style={{ padding: '10px 18px', background: activeTab === 'study-groups' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'study-groups' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           📚 Study Groups
         </button>
+        <button onClick={() => setActiveTab('carpool')} style={{ padding: '10px 18px', background: activeTab === 'carpool' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'carpool' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
+          🚗 Carpool
+        </button>
         <button onClick={() => setActiveTab('rewards')} style={{ padding: '10px 18px', background: activeTab === 'rewards' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'rewards' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🏆 Rewards ({userProfile.points} PTS)
         </button>
@@ -2596,16 +2933,188 @@ export default function App() {
           </>
         )}
         {activeTab === 'events' && (
-          <CampusEventsAndClubsView
-            currentUserEmail={effectiveEmail || 'guest@student.csulb.edu'}
-            onRsvpSuccess={handleRsvpUpdated}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
+            <CampusEventsAndClubsView
+              currentUserEmail={effectiveEmail || 'guest@student.csulb.edu'}
+              onRsvpSuccess={handleRsvpUpdated}
+            />
+            <FoodAndStudySpotsPanel />
+          </div>
         )}
         {activeTab === 'study-groups' && (
-          <StudyGroupsView
-            currentUserEmail={effectiveEmail || 'student@student.csulb.edu'}
-            onJoinedOrCreated={handleRsvpUpdated}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
+            <StudyGroupsView
+              currentUserEmail={effectiveEmail || 'student@student.csulb.edu'}
+              onJoinedOrCreated={handleRsvpUpdated}
+            />
+            <FoodAndStudySpotsPanel />
+          </div>
+        )}
+        {activeTab === 'carpool' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 900, color: '#111827' }}>
+                  🚗 CSULB Campus Carpool Hub
+                </h2>
+                <p style={{ margin: '4px 0 0', fontSize: '14px', color: '#4B5563' }}>
+                  Search commuter matches, create a new ride or rider post, and view full post & request details.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowCreateCarpoolForm((prev) => !prev)}
+                style={{
+                  padding: '10px 16px',
+                  background: '#002B49',
+                  color: '#FFC72C',
+                  border: 'none',
+                  borderRadius: '0.75rem',
+                  fontWeight: 800,
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
+                {showCreateCarpoolForm ? '✕ Close Post Form' : '➕ Create Carpool Post'}
+              </button>
+            </div>
+
+            {showCreateCarpoolForm && (
+              <CarpoolPostForm
+                userId={currentSellerId || effectiveEmail || 'guest'}
+                defaultDisplayName={user?.name || user?.username || currentUserAccount?.username || ''}
+                onSuccess={handleCarpoolPostCreated}
+              />
+            )}
+
+            <CarpoolMatchSearch
+              initialOriginZip="90501"
+              initialDestinationZone="CSULB Main / Lot E1"
+              onSelectMatch={(match) => setSelectedCarpoolMatch(match)}
+            />
+
+            {selectedCarpoolMatch && (
+              <div
+                style={{
+                  padding: '14px 18px',
+                  borderRadius: '0.85rem',
+                  background: '#F0F9FF',
+                  border: '1px solid #BAE6FD',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ fontSize: '13px', color: '#002B49' }}>
+                  <strong>Selected Match ({selectedCarpoolMatch.role}):</strong> ID{' '}
+                  <code>{selectedCarpoolMatch.id}</code> | User <code>{selectedCarpoolMatch.userId}</code> |
+                  ZIP {selectedCarpoolMatch.originZip} → {selectedCarpoolMatch.destinationZone} | Departure{' '}
+                  {selectedCarpoolMatch.departureTime} | Days:{' '}
+                  {selectedCarpoolMatch.preferredDays.join(', ') || 'Flexible'} | Seats:{' '}
+                  {selectedCarpoolMatch.availableSeats} | Active:{' '}
+                  {selectedCarpoolMatch.isActive ? 'Yes' : 'No'}
+                  {selectedCarpoolMatch.createdAt ? ` | Created: ${selectedCarpoolMatch.createdAt}` : ''}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCarpoolMatch(null)}
+                  style={{
+                    background: '#FFFFFF',
+                    border: '1px solid #7DD3FC',
+                    color: '#0369A1',
+                    borderRadius: '0.5rem',
+                    padding: '6px 10px',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            <section>
+              <h3 style={{ margin: '0 0 14px', fontSize: '18px', fontWeight: 800, color: '#111827' }}>
+                📋 All Carpool Posts
+              </h3>
+
+              {loadingCarpoolPosts ? (
+                <p style={{ fontSize: '14px', color: '#6B7280' }}>Loading carpool posts...</p>
+              ) : carpoolError ? (
+                <p role="alert" style={{ fontSize: '14px', color: '#DC2626', fontWeight: 700 }}>
+                  {carpoolError}
+                </p>
+              ) : carpoolPosts.length === 0 ? (
+                <p style={{ fontSize: '14px', color: '#6B7280' }}>
+                  No carpool posts found. Click <strong>Create Carpool Post</strong> to publish one.
+                </p>
+              ) : (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+                    gap: '16px',
+                  }}
+                >
+                  {carpoolPosts.map((post) => {
+                    const allRequests = [
+                      ...(post.requests ?? []),
+                      ...(submittedRequestsByPost[post.id] ?? []),
+                    ];
+
+                    return (
+                      <div
+                        key={post.id}
+                        style={{
+                          border: '1px solid #E5E7EB',
+                          borderRadius: '1rem',
+                          padding: '12px',
+                          background: '#F9FAFB',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '10px',
+                        }}
+                      >
+                        <CarpoolProfileCard
+                          post={post}
+                          onRequestMatch={handleRequestCarpoolMatch}
+                          isRequesting={requestingPostId === post.id}
+                        />
+
+                        <div style={{ fontSize: '12px', color: '#4B5563', padding: '0 4px' }}>
+                          <div>
+                            <strong>Post ID:</strong> {post.id} &bull; <strong>User:</strong> {post.userId}
+                          </div>
+                          <div>
+                            <strong>Departure Alert:</strong> {post.savedAlert ? 'Saved' : 'Not Saved'} &bull;{' '}
+                            <strong>Created:</strong> {post.createdAt}
+                          </div>
+
+                          {allRequests.length > 0 && (
+                            <div style={{ marginTop: '8px' }}>
+                              <strong>Match Requests ({allRequests.length}):</strong>
+                              <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
+                                {allRequests.map((req) => (
+                                  <li key={req.requestId}>
+                                    {req.requesterName} ({req.requesterId}) &mdash;{' '}
+                                    <strong>{req.status}</strong> ({req.updatedAt})
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
         )}
         {activeTab === 'rewards' && (
           <RewardsShopView profile={userProfile} onCheckout={handleCheckoutItem} />
@@ -2657,4 +3166,3 @@ export default function App() {
   );
 }
 
-// Carpool the user profile and points update logic into a separate function for clarity
