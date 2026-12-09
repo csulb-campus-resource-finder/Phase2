@@ -3,8 +3,18 @@ import request from 'supertest';
 const API_BASE = 'http://localhost:3001';
 
 describe('Phase 1 Comprehensive Feature Test Suite', () => {
-  const testEmail = 'nadhirah.michael-ho01@student.csulb.edu';
-  const testPassword = 'password123';
+  // Dedicated test account, so tests never depend on a real person's password.
+  const testEmail = 'test.student01@student.csulb.edu';
+  const testPassword = 'securePassword123';
+
+  // Make sure the test account exists before any login test runs.
+  // 200 = created now, 400 = already registered on an earlier run (same password).
+  beforeAll(async () => {
+    const res = await request(API_BASE)
+      .post('/api/v1/auth/register')
+      .send({ email: testEmail, username: 'TestStudent', password: testPassword, role: 'Student Buyer' });
+    expect([200, 400]).toContain(res.status);
+  });
 
   // ==========================================
   // USE CASE 1: User Account Creation, SSO & Login
@@ -14,9 +24,9 @@ describe('Phase 1 Comprehensive Feature Test Suite', () => {
       const res = await request(API_BASE)
         .post('/api/v1/auth/register')
         .send({
-          email: 'test.student01@student.csulb.edu',
+          email: testEmail,
           username: 'TestStudent',
-          password: 'securePassword123',
+          password: testPassword,
           role: 'Student Buyer',
         });
 
