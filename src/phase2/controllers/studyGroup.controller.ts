@@ -137,6 +137,8 @@ export class StudyGroupController {
         },
         include: {
           members: {
+            // Oldest member first: that is the group's creator (owner).
+            orderBy: { joinedAt: 'asc' },
             include: {
               user: { select: { id: true, name: true, email: true } },
             },
@@ -229,6 +231,120 @@ export class StudyGroupController {
         return;
       }
       res.status(500).json({ success: false, error: message });
+    }
+  }
+
+  static async leaveGroup(req: Request, res: Response): Promise<void> {
+    try {
+      const data: JoinStudyGroupDTO = req.body;
+      const groupId = data.groupId || data.studyGroupId;
+
+      if (!groupId) {
+        res.status(400).json({ success: false, error: 'groupId is required.' });
+        return;
+      }
+
+      // Look the user up without creating one: someone who doesn't exist can't be a member.
+      const { id, email } = normalizeIdentifier({ id: data.userId, email: data.userEmail });
+      const memberUser =
+        (id ? await prisma.user.findUnique({ where: { id } }) : null) ||
+        (email ? await prisma.user.findUnique({ where: { email } }) : null);
+
+      if (!memberUser) {
+        res.status(400).json({
+          success: false,
+          error: 'A valid userId or userEmail is required.',
+        });
+        return;
+      }
+
+      const group = await prisma.studyGroup.findUnique({ where: { id: groupId } });
+      if (!group) {
+        res.status(404).json({ success: false, error: 'Study group not found.' });
+        return;
+      }
+
+      // The creator (oldest member) deletes the group instead of leaving it, so a group
+      // never loses its owner.
+      const owner = await prisma.studyGroupMember.findFirst({
+        where: { studyGroupId: groupId },
+        orderBy: { joinedAt: 'asc' },
+      });
+      if (owner && owner.userId === memberUser.id) {
+        res.status(400).json({
+          success: false,
+          error: 'You created this study group, so you can delete it instead of leaving it.',
+        });
+        return;
+      }
+
+      const removed = await prisma.studyGroupMember.deleteMany({
+        where: { studyGroupId: groupId, userId: memberUser.id },
+      });
+
+      if (removed.count === 0) {
+        res.status(400).json({ success: false, error: 'User is not a member of this study group.' });
+        return;
+      }
+
+      // Remove a group nobody is in any more.
+      const remaining = await prisma.studyGroupMember.count({ where: { studyGroupId: groupId } });
+      if (remaining === 0) {
+        await prisma.studyGroup.delete({ where: { id: groupId } });
+      }
+
+      res.status(200).json({ success: true, data: { groupId, userId: memberUser.id } });
+    } catch (error) {
+      res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  }
+
+  // Only the group's creator can delete it. The creator is added as the first member when the
+  // group is created, so the earliest member is the owner. If the creator leaves, ownership
+  // passes to the next-longest member.
+  static async deleteGroup(req: Request, res: Response): Promise<void> {
+    try {
+      const data: JoinStudyGroupDTO = req.body;
+      const groupId = data.groupId || data.studyGroupId;
+
+      if (!groupId) {
+        res.status(400).json({ success: false, error: 'groupId is required.' });
+        return;
+      }
+
+      const { id, email } = normalizeIdentifier({ id: data.userId, email: data.userEmail });
+      const requester =
+        (id ? await prisma.user.findUnique({ where: { id } }) : null) ||
+        (email ? await prisma.user.findUnique({ where: { email } }) : null);
+
+      if (!requester) {
+        res.status(400).json({ success: false, error: 'A valid userId or userEmail is required.' });
+        return;
+      }
+
+      const group = await prisma.studyGroup.findUnique({
+        where: { id: groupId },
+        include: { members: { orderBy: { joinedAt: 'asc' }, take: 1 } },
+      });
+
+      if (!group) {
+        res.status(404).json({ success: false, error: 'Study group not found.' });
+        return;
+      }
+
+      // A group with no members has no owner left; anyone signed in may clean it up.
+      const ownerId = group.members[0]?.userId;
+      if (ownerId && ownerId !== requester.id) {
+        res.status(403).json({ success: false, error: 'Only the person who created this study group can delete it.' });
+        return;
+      }
+
+      // Members are removed automatically (onDelete: Cascade in the Prisma schema).
+      await prisma.studyGroup.delete({ where: { id: groupId } });
+
+      res.status(200).json({ success: true, data: { groupId } });
+    } catch (error) {
+      res.status(500).json({ success: false, error: (error as Error).message });
     }
   }
 }

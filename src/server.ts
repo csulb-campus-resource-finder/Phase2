@@ -204,6 +204,22 @@ function getUserEmailFromReq(req: any): string {
 
 async function seedPrismaTables() {
   try {
+    // Seed demo rows only once. Without this, any demo listing, event, study group or
+    // club a user deleted was re-created every time the server restarted.
+    await pool.query(`CREATE TABLE IF NOT EXISTS app_seed_state (key TEXT PRIMARY KEY, seeded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`);
+    const seedKey = 'prisma_demo_v1';
+    const alreadySeeded = await pool.query(`SELECT 1 FROM app_seed_state WHERE key = $1`, [seedKey]);
+    if (alreadySeeded.rows.length > 0) return;
+    const [itemCount, eventCount] = await Promise.all([
+      prisma.marketplaceItem.count(),
+      prisma.campusEvent.count(),
+    ]);
+    if (itemCount > 0 || eventCount > 0) {
+      // Database is already in use: record that, and keep the user's changes.
+      await pool.query(`INSERT INTO app_seed_state (key) VALUES ($1) ON CONFLICT DO NOTHING`, [seedKey]);
+      return;
+    }
+
     const seedEmail = 'nadhirah.michael-ho01@student.csulb.edu';
     const buyerEmail = 'buyer.demo@student.csulb.edu';
 
@@ -410,6 +426,8 @@ async function seedPrismaTables() {
     }
 
     console.log('✅ Seeded Prisma tables successfully!');
+
+    await pool.query(`INSERT INTO app_seed_state (key) VALUES ($1) ON CONFLICT DO NOTHING`, [seedKey]);
   } catch (err) {
     console.error('❌ Prisma seed error:', err);
   }
@@ -1552,6 +1570,163 @@ app.use('/api/v1/auth', authRouter);
 // PHASE 1: SCHEDULE PARSER ENDPOINTS (OCR & .ics)
 // ----------------------------------------------------
 
+// ---- OCR schedule parser: reads code, title, days, time and room for each class ----
+type OcrWord = { text: string; x0: number; y0: number; x1: number; y1: number };
+
+type OcrParsedClass = {
+  code: string;
+  name: string;
+  days: string[];
+  startTime: string;
+  endTime: string;
+  building: string;
+  room: string;
+  time_window: string;
+  location: string;
+};
+
+const OCR_DAY_NAMES: Record<string, string> = {
+  mo: 'Mon', tu: 'Tue', we: 'Wed', th: 'Thu', fr: 'Fri', sa: 'Sat', su: 'Sun',
+};
+const OCR_LABEL_RE = /^(days?|time|times|room|location|where|units?|instructor|section|status)\s*:?$/i;
+
+function ocrWordsFromPage(page: any): OcrWord[] {
+  const words: OcrWord[] = [];
+  for (const block of page?.blocks || []) {
+    for (const para of block.paragraphs || []) {
+      for (const line of para.lines || []) {
+        for (const w of line.words || []) {
+          const text = String(w.text || '').trim();
+          if (text) words.push({ text, x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 });
+        }
+      }
+    }
+  }
+  return words;
+}
+
+function ocrFormatClock(h: number, m: number, ampm: string): string {
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} ${ampm}`;
+}
+
+function ocrParseTime(text: string): { start: string; end: string } | null {
+  const m = text.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[-–—]\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/i);
+  if (!m) return null;
+  const sh = Number(m[1]), sm = Number(m[2] || 0), eh = Number(m[4]), em = Number(m[5] || 0);
+  const endAmPm = m[6].toUpperCase();
+  let startAmPm = (m[3] || endAmPm).toUpperCase();
+  const toMin = (h: number, mm: number, ap: string) => ((h % 12) + (ap === 'PM' ? 12 : 0)) * 60 + mm;
+  // "11:00-12:15PM": a start later than the end means the start is in the morning.
+  if (!m[3] && toMin(sh, sm, startAmPm) > toMin(eh, em, endAmPm)) startAmPm = 'AM';
+  if (sh < 1 || sh > 12 || eh < 1 || eh > 12 || sm > 59 || em > 59) return null;
+  return { start: ocrFormatClock(sh, sm, startAmPm), end: ocrFormatClock(eh, em, endAmPm) };
+}
+
+function ocrParseDays(tokens: string[]): string[] {
+  for (const t of tokens) {
+    const clean = t.replace(/[^A-Za-z]/g, '');
+    if (/^(Mo|Tu|We|Th|Fr|Sa|Su)+$/.test(clean)) {
+      return (clean.match(/Mo|Tu|We|Th|Fr|Sa|Su/g) || []).map((d) => OCR_DAY_NAMES[d.toLowerCase()]);
+    }
+  }
+  return [];
+}
+
+const OCR_ROOM_RE = /^([A-Z]{2,4}\d?)[-–](\d{2,4}[A-Z]?)$/;
+
+function parseScheduleWords(words: OcrWord[]): OcrParsedClass[] {
+  // 1. Find course codes: an all-caps subject (CECS, MATH, ENGR...) followed by a number like 491A.
+  const anchors: { code: string; x0: number; y0: number; used: Set<number> }[] = [];
+  const anchorWordIdx = new Set<number>();
+  for (let i = 0; i < words.length - 1; i++) {
+    const a = words[i], b = words[i + 1];
+    const sameLine = Math.abs(a.y0 - b.y0) < (a.y1 - a.y0) * 0.6;
+    if (sameLine && /^[A-Z]{2,4}$/.test(a.text) && /^\d{3}[A-Z]?$/.test(b.text)) {
+      anchors.push({ code: `${a.text} ${b.text}`, x0: a.x0, y0: Math.min(a.y0, b.y0), used: new Set() });
+      anchorWordIdx.add(i); anchorWordIdx.add(i + 1);
+    }
+  }
+  if (anchors.length === 0) return [];
+
+  // 2. Give every other word to the class card it sits in: the nearest code above it in its column.
+  const cardWords: OcrWord[][] = anchors.map(() => []);
+  words.forEach((w, i) => {
+    if (anchorWordIdx.has(i)) return;
+    const candidates = anchors
+      .map((a, idx) => ({ a, idx }))
+      .filter(({ a }) => a.x0 <= w.x0 + 40 && a.y0 <= w.y0 + 5);
+    if (candidates.length === 0) return;
+    const colX = Math.max(...candidates.map(({ a }) => a.x0));
+    const inColumn = candidates.filter(({ a }) => Math.abs(a.x0 - colX) < 80);
+    const best = inColumn.reduce((p, c) => (c.a.y0 > p.a.y0 ? c : p));
+    cardWords[best.idx].push(w);
+  });
+
+  // 3. Read each card's lines.
+  const results: OcrParsedClass[] = [];
+  const seen = new Set<string>();
+  anchors.forEach((anchor, idx) => {
+    if (seen.has(anchor.code)) return;
+    seen.add(anchor.code);
+
+    const ws = cardWords[idx].sort((p, q) => p.y0 - q.y0 || p.x0 - q.x0);
+    const lines: OcrWord[][] = [];
+    for (const w of ws) {
+      const last = lines[lines.length - 1];
+      const h = w.y1 - w.y0;
+      if (last && Math.abs(last[0].y0 - w.y0) < h * 0.6) last.push(w);
+      else lines.push([w]);
+    }
+    lines.forEach((l) => l.sort((p, q) => p.x0 - q.x0));
+    const lineTexts = lines.map((l) => l.map((w) => w.text));
+    const allTokens = lineTexts.flat();
+    const allText = lineTexts.map((t) => t.join(' ')).join('\n');
+
+    const time = ocrParseTime(allText);
+    const days = ocrParseDays(allTokens);
+    const roomToken = allTokens.find((t) => OCR_ROOM_RE.test(t.replace(/[,.;]$/, '')));
+    const roomMatch = roomToken ? roomToken.replace(/[,.;]$/, '').match(OCR_ROOM_RE) : null;
+
+    // Title: the words before the first labelled line (Days:, Time:, Room:...),
+    // leaving out anything that is a day, a time or a room.
+    const titleWords: string[] = [];
+    for (const tokens of lineTexts) {
+      if (tokens.length && OCR_LABEL_RE.test(tokens[0])) break;
+      for (const t of tokens) {
+        if (OCR_ROOM_RE.test(t) || /\d{1,2}:\d{2}/.test(t) || ocrParseDays([t]).length) continue;
+        titleWords.push(t);
+      }
+    }
+    // OCR often reads the Roman numeral "I"/"II" at the end of a title as "|", "l" or "Il".
+    if (titleWords.length > 1 && /^[Il1|]{1,3}$/.test(titleWords[titleWords.length - 1])) {
+      titleWords[titleWords.length - 1] = titleWords[titleWords.length - 1].replace(/[l1|]/g, 'I');
+    }
+    let name = titleWords.join(' ').replace(/\s+\|\s+/g, ' I ').trim();
+    if (!name) name = anchor.code;
+
+    const building = roomMatch ? roomMatch[1] : 'TBA';
+    const room = roomMatch ? roomMatch[2] : '';
+    const startTime = time?.start || '09:30 AM';
+    const endTime = time?.end || '10:45 AM';
+    results.push({
+      code: anchor.code,
+      name,
+      days: days.length ? days : ['Tue', 'Thu'],
+      startTime,
+      endTime,
+      building,
+      room,
+      time_window: `${startTime} - ${endTime}`,
+      location: room ? `${building} ${room}` : building,
+    });
+  });
+  return results;
+}
+
+function parseScheduleFromOcrPage(page: any): OcrParsedClass[] {
+  return parseScheduleWords(ocrWordsFromPage(page));
+}
+
 app.post('/api/v1/schedule/upload-image', upload.single('file'), async (req: any, res: any) => {
   if (!req.file) {
     return res.status(400).json({ detail: 'Please upload a valid image file.' });
@@ -1559,92 +1734,82 @@ app.post('/api/v1/schedule/upload-image', upload.single('file'), async (req: any
 
   try {
     const worker = await createWorker('eng');
-    const ret = await worker.recognize(req.file.buffer);
+    // blocks: true returns each word's position, so the parser can tell which card
+    // (or column) a title, day, time or room belongs to.
+    const ret = await worker.recognize(req.file.buffer, {}, { text: true, blocks: true });
     await worker.terminate();
 
-    const rawText = ret.data.text;
-    const courseRegex =
-      /([A-Z]{2,4}\s+\d+[A-Z]?\s*-?\s*\d*).*?(\d{1,2}:\d{2}\s*[AP]M\s*-\s*\d{1,2}:\d{2}\s*[AP]M)?/gi;
-
-    let match;
-    const parsedClasses = [];
-    const seen = new Set();
     const userEmail = getUserEmailFromReq(req);
+    const parsedClasses: OcrParsedClass[] = parseScheduleFromOcrPage(ret.data);
 
-    while ((match = courseRegex.exec(rawText)) !== null) {
-      const courseCode = match[1]?.trim();
-      if (courseCode && !seen.has(courseCode)) {
-        seen.add(courseCode);
-        const timeWin = match[2]?.trim() || '09:30 AM - 10:45 AM';
+    // "02:00 PM" -> "14:00" for the tables that store 24-hour times.
+    const to24h = (clock: string) => {
+      const m = clock.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+      if (!m) return clock;
+      const h = (Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0);
+      return `${String(h).padStart(2, '0')}:${m[2]}`;
+    };
 
-        parsedClasses.push({
-          code: courseCode,
-          name: courseCode,
-          days: ['Tue', 'Thu'],
-          startTime: '09:30 AM',
-          endTime: '10:45 AM',
-          building: 'ECS',
-          room: '407',
-          time_window: timeWin,
-          location: 'Engineering & Computer Sci',
-        });
+    for (const cls of parsedClasses) {
+      const courseCode = cls.code;
 
-        try {
-          await pool.query(
-            `
-            INSERT INTO user_schedules (user_id, course_code, course_name, days, start_time, end_time, building, room, time_window, location)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            ON CONFLICT (user_id, course_code) DO UPDATE SET
-              course_name = EXCLUDED.course_name,
-              days = EXCLUDED.days,
-              start_time = EXCLUDED.start_time,
-              end_time = EXCLUDED.end_time,
-              building = EXCLUDED.building,
-              room = EXCLUDED.room,
-              time_window = EXCLUDED.time_window,
-              location = EXCLUDED.location
-          `,
-            [
-              userEmail,
-              courseCode,
-              courseCode,
-              ['Tue', 'Thu'],
-              '09:30 AM',
-              '10:45 AM',
-              'ECS',
-              '407',
-              timeWin,
-              'Engineering & Computer Sci',
-            ]
-          );
-        } catch (dbErr) {
-          console.log('Error syncing OCR course to user_schedules:', dbErr);
-        }
-
-        try {
-          await pool.query(
-            `
-            INSERT INTO cached_courses (course_code, course_name, days, start_time, end_time, building, room)
-            VALUES ($1, $2, ARRAY['Tue', 'Thu'], '09:30', '10:45', 'ECS', '407')
-            ON CONFLICT (course_code) DO UPDATE SET 
-              course_name = EXCLUDED.course_name;
-          `,
-            [courseCode, courseCode]
-          );
-        } catch {}
-
-        try {
-          await pool.query(
-            `
-            INSERT INTO student_enrollments (student_identifier, course_code, course_name, days, start_time, end_time, building, room)
-            VALUES ($1, $2, $3, ARRAY['Tue', 'Thu'], '09:30', '10:45', 'ECS', '407')
-            ON CONFLICT (student_identifier, course_code) 
-            DO UPDATE SET course_name = EXCLUDED.course_name;
-          `,
-            [userEmail, courseCode, courseCode]
-          );
-        } catch {}
+      try {
+        await pool.query(
+          `
+          INSERT INTO user_schedules (user_id, course_code, course_name, days, start_time, end_time, building, room, time_window, location)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          ON CONFLICT (user_id, course_code) DO UPDATE SET
+            course_name = EXCLUDED.course_name,
+            days = EXCLUDED.days,
+            start_time = EXCLUDED.start_time,
+            end_time = EXCLUDED.end_time,
+            building = EXCLUDED.building,
+            room = EXCLUDED.room,
+            time_window = EXCLUDED.time_window,
+            location = EXCLUDED.location
+        `,
+          [
+            userEmail,
+            courseCode,
+            cls.name,
+            cls.days,
+            cls.startTime,
+            cls.endTime,
+            cls.building,
+            cls.room,
+            cls.time_window,
+            cls.location,
+          ]
+        );
+      } catch (dbErr) {
+        console.log('Error syncing OCR course to user_schedules:', dbErr);
       }
+
+      try {
+        await pool.query(
+          `
+          INSERT INTO cached_courses (course_code, course_name, days, start_time, end_time, building, room)
+          VALUES ($1, $2, $3, $4, $5, $6, $7)
+          ON CONFLICT (course_code) DO UPDATE SET
+            course_name = EXCLUDED.course_name;
+        `,
+          [courseCode, cls.name, cls.days, to24h(cls.startTime), to24h(cls.endTime), cls.building, cls.room]
+        );
+      } catch {}
+
+      try {
+        await pool.query(
+          `
+          INSERT INTO student_enrollments (student_identifier, course_code, course_name, days, start_time, end_time, building, room)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          ON CONFLICT (student_identifier, course_code)
+          DO UPDATE SET course_name = EXCLUDED.course_name, days = EXCLUDED.days,
+            start_time = EXCLUDED.start_time, end_time = EXCLUDED.end_time,
+            building = EXCLUDED.building, room = EXCLUDED.room;
+        `,
+          [userEmail, courseCode, cls.name, cls.days, to24h(cls.startTime), to24h(cls.endTime), cls.building, cls.room]
+        );
+      } catch {}
     }
 
     if (parsedClasses.length === 0) {
@@ -2357,6 +2522,26 @@ function canModifyListing(
   return (SELLER_ID_ALIASES[requester] || []).includes(owner);
 }
 
+// New listings store the seller's user ID (a UUID), not their email. Look that user up so
+// any seller, not only the accounts listed in SELLER_ID_ALIASES, can edit or delete
+// listings they created.
+async function canModifyMarketplaceItem(
+  sellerId: string | null | undefined,
+  userEmail: string,
+  role?: string
+): Promise<boolean> {
+  if (canModifyListing(sellerId, userEmail, role)) return true;
+  const owner = String(sellerId || '').trim();
+  const requester = String(userEmail || '').trim().toLowerCase();
+  if (!owner || !requester) return false;
+  try {
+    const sellerUser = await prisma.user.findUnique({ where: { id: owner } });
+    return String(sellerUser?.email || '').trim().toLowerCase() === requester;
+  } catch {
+    return false;
+  }
+}
+
 const handleUpdateListing = async (req: any, res: any) => {
   try {
     const userEmail = getUserEmailFromReq(req).trim().toLowerCase();
@@ -2372,10 +2557,56 @@ const handleUpdateListing = async (req: any, res: any) => {
     });
 
     if (!existing) {
-      return res.status(404).json({ error: 'Listing not found.' });
+      // Older listings exist only in the legacy marketplace_listings table.
+      const legacy = /^\d+$/.test(rawId)
+        ? (await pool.query(`SELECT * FROM marketplace_listings WHERE id = $1`, [Number(rawId)])).rows[0]
+        : undefined;
+      if (!legacy) {
+        return res.status(404).json({ error: 'Listing not found.' });
+      }
+      if (!canModifyListing(legacy.seller_email, userEmail, req.authUser?.role)) {
+        return res.status(403).json({ error: 'Forbidden: Only the seller can edit this listing.' });
+      }
+      const legacyPrice =
+        price !== undefined && price !== null && price !== '' ? Number(price) : undefined;
+      if (legacyPrice !== undefined && Number.isNaN(legacyPrice)) {
+        return res.status(400).json({ error: 'Price must be a valid number.' });
+      }
+      const updatedLegacy = await pool.query(
+        `UPDATE marketplace_listings
+         SET title = COALESCE($1, title),
+             description = COALESCE($2, description),
+             price = COALESCE($3, price)
+         WHERE id = $4
+         RETURNING *`,
+        [
+          typeof title === 'string' && title.trim() ? title.trim() : null,
+          typeof description === 'string' ? description : null,
+          legacyPrice ?? null,
+          Number(rawId),
+        ]
+      );
+      const row = updatedLegacy.rows[0];
+      return res.json({
+        success: true,
+        listing: {
+          id: row.id,
+          legacyId: row.id,
+          source: 'legacy',
+          sellerId: row.seller_email,
+          seller_email: row.seller_email,
+          title: row.title,
+          description: row.description || '',
+          price: Number(row.price),
+          image_data: row.image_data || '',
+          imageUrl: row.image_data || '',
+          ...(status ? { status: String(status).toUpperCase() } : {}),
+          created_at: row.created_at,
+        },
+      });
     }
 
-    if (!canModifyListing(existing.sellerId, userEmail, req.authUser?.role)) {
+    if (!(await canModifyMarketplaceItem(existing.sellerId, userEmail, req.authUser?.role))) {
       return res.status(403).json({ error: 'Forbidden: Only the seller can edit this listing.' });
     }
 
@@ -2420,11 +2651,28 @@ const handleUpdateListing = async (req: any, res: any) => {
       },
     });
 
+    // Every new listing is also written to the legacy marketplace_listings table.
+    // Update that copy too; otherwise the old title/price shows up again as a second listing.
+    await pool.query(
+      `UPDATE marketplace_listings
+       SET title = $1, description = $2, price = $3
+       WHERE LOWER(TRIM(title)) = LOWER(TRIM($4)) AND price = ROUND($5::numeric, 2)`,
+      [updatedItem.title, updatedItem.description || '', updatedItem.price, existing.title, existing.price]
+    );
+
+    // sellerId is a user ID; send back the seller's email like the listings list does,
+    // so the page still recognises the seller after an edit or status change.
+    const sellerAccount = await prisma.user
+      .findUnique({ where: { id: updatedItem.sellerId } })
+      .catch(() => null);
+    const sellerEmail = sellerAccount?.email || updatedItem.sellerId;
+
     return res.json({
       success: true,
       listing: {
         ...updatedItem,
-        seller_email: updatedItem.sellerId,
+        seller_email: sellerEmail,
+        sellerEmail,
         image_data: updatedItem.imageUrl,
         created_at: updatedItem.createdAt,
       },
@@ -2449,15 +2697,32 @@ const handleDeleteListing = async (req: any, res: any) => {
     });
 
     if (!existing) {
-      return res.status(404).json({ error: 'Listing not found.' });
+      // Older listings exist only in the legacy marketplace_listings table.
+      const legacy = /^\d+$/.test(rawId)
+        ? (await pool.query(`SELECT * FROM marketplace_listings WHERE id = $1`, [Number(rawId)])).rows[0]
+        : undefined;
+      if (!legacy) {
+        return res.status(404).json({ error: 'Listing not found.' });
+      }
+      if (!canModifyListing(legacy.seller_email, userEmail, req.authUser?.role)) {
+        return res.status(403).json({ error: 'Forbidden: Only the seller can delete this listing.' });
+      }
+      await pool.query(`DELETE FROM marketplace_listings WHERE id = $1`, [Number(rawId)]);
+      return res.json({ success: true, message: 'Listing deleted successfully.' });
     }
 
-    if (!canModifyListing(existing.sellerId, userEmail, req.authUser?.role)) {
+    if (!(await canModifyMarketplaceItem(existing.sellerId, userEmail, req.authUser?.role))) {
       return res.status(403).json({ error: 'Forbidden: Only the seller can delete this listing.' });
     }
 
     await prisma.message.deleteMany({ where: { listingId: rawId } });
     await prisma.marketplaceItem.delete({ where: { id: rawId } });
+
+    // Remove the legacy copy as well, or the deleted listing reappears on the next load.
+    await pool.query(
+      `DELETE FROM marketplace_listings WHERE LOWER(TRIM(title)) = LOWER(TRIM($1)) AND price = ROUND($2::numeric, 2)`,
+      [existing.title, existing.price]
+    );
 
     return res.json({ success: true, message: 'Listing deleted successfully.' });
   } catch (err: any) {
@@ -2731,6 +2996,26 @@ app.post(['/api/v1/events/:id/exit', '/api/events/:id/exit'], async (req, res) =
   } catch (err: any) {
     console.error('Event Exit DB Error:', err);
     return res.status(500).json({ error: 'Failed to remove RSVP in NeonDB.' });
+  }
+});
+
+// DELETE a CampusEvent (and its RSVPs) from NeonDB.
+// The frontend already called this URL, but the route was missing, so deletes were never saved.
+app.delete(['/api/v1/events/:id', '/api/events/:id'], async (req, res) => {
+  try {
+    const eventId = String(req.params.id || '').trim();
+    const campusEvent = await prisma.campusEvent.findUnique({ where: { id: eventId } });
+    if (!campusEvent) {
+      return res.status(404).json({ error: 'Campus event not found in database.' });
+    }
+    await prisma.$transaction([
+      prisma.eventRSVP.deleteMany({ where: { eventId } }),
+      prisma.campusEvent.delete({ where: { id: eventId } }),
+    ]);
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('Delete CampusEvent DB Error:', err);
+    return res.status(500).json({ error: 'Failed to delete campus event in NeonDB.' });
   }
 });
 
@@ -3350,6 +3635,62 @@ app.post('/api/rewards/award', (req, res) => {
     reason || 'Points awarded'
   );
   return res.json({ success: true, profile });
+});
+
+// Reward points and badges saved per account in Postgres, so every device
+// (laptop, phone) signed in to the same account shows the same balance.
+async function ensureRewardsTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS user_rewards (
+    email TEXT PRIMARY KEY,
+    points INTEGER NOT NULL,
+    badges JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  )`);
+}
+
+app.get(['/api/v1/rewards/sync', '/api/rewards/sync'], async (req: any, res: any) => {
+  const email = getRequiredUserEmail(req);
+  if (!email) return res.status(401).json({ error: 'Sign in to load your reward points.' });
+  try {
+    await ensureRewardsTable();
+    const result = await pool.query(
+      `SELECT points, badges FROM user_rewards WHERE email = $1`,
+      [String(email).trim().toLowerCase()]
+    );
+    const row = result.rows[0];
+    return res.json({ profile: row ? { points: Number(row.points), badges: row.badges || [] } : null });
+  } catch (err) {
+    console.error('Load rewards error:', err);
+    return res.status(500).json({ error: 'Could not load reward points.' });
+  }
+});
+
+app.put(['/api/v1/rewards/sync', '/api/rewards/sync'], async (req: any, res: any) => {
+  const email = getRequiredUserEmail(req);
+  if (!email) return res.status(401).json({ error: 'Sign in to save your reward points.' });
+
+  const points = Number(req.body?.points);
+  const badges = Array.isArray(req.body?.badges)
+    ? req.body.badges.map((b: unknown) => String(b).slice(0, 80)).slice(0, 50)
+    : [];
+  if (!Number.isInteger(points) || points < 0 || points > 1000000) {
+    return res.status(400).json({ error: 'points must be a whole number from 0 to 1,000,000.' });
+  }
+
+  try {
+    await ensureRewardsTable();
+    await pool.query(
+      `INSERT INTO user_rewards (email, points, badges, updated_at)
+       VALUES ($1, $2, $3::jsonb, CURRENT_TIMESTAMP)
+       ON CONFLICT (email) DO UPDATE
+       SET points = EXCLUDED.points, badges = EXCLUDED.badges, updated_at = CURRENT_TIMESTAMP`,
+      [String(email).trim().toLowerCase(), points, JSON.stringify(badges)]
+    );
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Save rewards error:', err);
+    return res.status(500).json({ error: 'Could not save reward points.' });
+  }
 });
 
 app.post('/api/rewards/redeem', async (req: any, res: any) => {

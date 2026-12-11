@@ -1560,7 +1560,8 @@ export const CampusMap: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              window.location.assign(getConcept3dDirectionsUrl(selectedResource));
+              // Open Concept3D in a new tab so the app stays open and signed in.
+              window.open(getConcept3dDirectionsUrl(selectedResource), '_blank', 'noopener,noreferrer');
             }}
             style={{
               flex: 1,

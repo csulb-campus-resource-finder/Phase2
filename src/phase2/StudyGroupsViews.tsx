@@ -4,6 +4,7 @@ import { getActiveMarketplaceSession, buildMarketplaceHeaders } from './utils/ma
 export interface StudyGroupMemberItem {
   id: string;
   userId: string;
+  joinedAt?: string;
   user?: { fullName?: string; name?: string; email?: string };
 }
 
@@ -137,6 +138,58 @@ export function StudyGroupsView({
     }
   };
 
+  const handleLeaveGroup = async (groupId: string, groupTitle: string) => {
+    if (!window.confirm(`Leave "${groupTitle}"? You can join again later if there is space.`)) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/v1/study-groups/leave', {
+        method: 'POST',
+        headers: buildMarketplaceHeaders(true),
+        body: JSON.stringify({
+          groupId,
+          userId: resolvedEmail,
+          userEmail: resolvedEmail,
+        }),
+      });
+      const json = await parseJsonSafe(res);
+      if (!res.ok) {
+        alert(json?.error || `Could not leave study group (HTTP ${res.status}).`);
+        return;
+      }
+      await loadGroups();
+      onJoinedOrCreated?.();
+    } catch {
+      alert('Network error leaving study group.');
+    }
+  };
+
+  const handleDeleteGroup = async (groupId: string, groupTitle: string) => {
+    if (!window.confirm(`Delete "${groupTitle}" for everyone? This removes the group and all its members and can't be undone.`)) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/v1/study-groups/delete', {
+        method: 'POST',
+        headers: buildMarketplaceHeaders(true),
+        body: JSON.stringify({
+          groupId,
+          userId: resolvedEmail,
+          userEmail: resolvedEmail,
+        }),
+      });
+      const json = await parseJsonSafe(res);
+      if (!res.ok) {
+        alert(json?.error || `Could not delete study group (HTTP ${res.status}).`);
+        return;
+      }
+      await loadGroups();
+      onJoinedOrCreated?.();
+    } catch {
+      alert('Network error deleting study group.');
+    }
+  };
+
   return (
     <div>
       <form
@@ -266,6 +319,17 @@ export function StudyGroupsView({
                 )
             );
 
+            // The creator is the member who joined first.
+            const owner = [...(grp.members ?? [])].sort(
+              (a, b) => new Date(a.joinedAt ?? 0).getTime() - new Date(b.joinedAt ?? 0).getTime()
+            )[0];
+            const isOwner = Boolean(
+              owner &&
+                resolvedEmail &&
+                (owner.userId?.toLowerCase() === resolvedEmail.toLowerCase() ||
+                  owner.user?.email?.toLowerCase() === resolvedEmail.toLowerCase())
+            );
+
             return (
               <div
                 key={grp.id}
@@ -292,23 +356,87 @@ export function StudyGroupsView({
                   <p style={{ margin: '0 0 12px 0', fontSize: '13px', color: '#4B5563' }}>{grp.description}</p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isFull || alreadyJoined}
-                  onClick={() => void handleJoinGroup(grp.id)}
-                  style={{
-                    width: '100%',
-                    padding: '10px',
-                    borderRadius: '0.75rem',
-                    border: 'none',
-                    fontWeight: '800',
-                    cursor: isFull || alreadyJoined ? 'not-allowed' : 'pointer',
-                    background: alreadyJoined ? '#10B981' : isFull ? '#E5E7EB' : '#002B49',
-                    color: alreadyJoined ? '#FFFFFF' : isFull ? '#6B7280' : '#FFC72C',
-                  }}
-                >
-                  {alreadyJoined ? '✓ Joined' : isFull ? 'Group Full' : 'Join Study Group'}
-                </button>
+                {alreadyJoined ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: '800', color: '#047857' }}>
+                      {isOwner ? '★ You created this group' : "✓ You're a member of this group"}
+                    </span>
+                    {!isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => void handleLeaveGroup(grp.id, grp.title)}
+                      style={{
+                        width: '100%',
+                        padding: '10px',
+                        borderRadius: '0.75rem',
+                        border: '2px solid #DC2626',
+                        background: '#FFFFFF',
+                        color: '#DC2626',
+                        fontWeight: '800',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Leave Study Group
+                    </button>
+                    )}
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteGroup(grp.id, grp.title)}
+                        style={{
+                          width: '100%',
+                          padding: '10px',
+                          borderRadius: '0.75rem',
+                          border: 'none',
+                          background: '#DC2626',
+                          color: '#FFFFFF',
+                          fontWeight: '800',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Delete Study Group
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isFull}
+                    onClick={() => void handleJoinGroup(grp.id)}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      borderRadius: '0.75rem',
+                      border: 'none',
+                      fontWeight: '800',
+                      cursor: isFull ? 'not-allowed' : 'pointer',
+                      background: isFull ? '#E5E7EB' : '#002B49',
+                      color: isFull ? '#6B7280' : '#FFC72C',
+                    }}
+                  >
+                    {isFull ? 'Group Full' : 'Join Study Group'}
+                  </button>
+                )}
+                {memberCount === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteGroup(grp.id, grp.title)}
+                    style={{
+                      width: '100%',
+                      marginTop: '8px',
+                      padding: '8px',
+                      borderRadius: '0.75rem',
+                      border: '1px solid #DC2626',
+                      background: '#FFFFFF',
+                      color: '#DC2626',
+                      fontWeight: '700',
+                      fontSize: '13px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Delete Empty Group
+                  </button>
+                )}
               </div>
             );
           })}

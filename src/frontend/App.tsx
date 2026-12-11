@@ -164,6 +164,18 @@ export class RewardsEngine {
     return `csulb_perk_points_${(userId || 'guest').trim().toLowerCase()}`;
   }
 
+  // Badges are saved per user too, so redeemed badges survive logging out and refreshing.
+  private badgesKey(userId: string): string {
+    return `csulb_perk_badges_${(userId || 'guest').trim().toLowerCase()}`;
+  }
+
+  private saveProfile(userId: string, profile: UserGamificationProfile): void {
+    try {
+      localStorage.setItem(this.storageKey(userId), String(profile.points));
+      localStorage.setItem(this.badgesKey(userId), JSON.stringify(profile.badges));
+    } catch {}
+  }
+
   public awardPoints(userId: string, points: number, _reason: string): UserGamificationProfile {
     const profile = this.getProfile(userId);
     profile.points += points;
@@ -176,25 +188,36 @@ export class RewardsEngine {
     }
 
     this.profiles.set(userId, profile);
-    try {
-      localStorage.setItem(this.storageKey(userId), String(profile.points));
-    } catch {}
+    this.saveProfile(userId, profile);
     return profile;
   }
 
   public getProfile(userId: string): UserGamificationProfile {
     const existing = this.profiles.get(userId);
     let points = existing ? existing.points : 340;
+    let badges: string[] = existing ? existing.badges : ['New Student', 'Campus Helper'];
     try {
       const saved = localStorage.getItem(this.storageKey(userId));
       if (saved !== null && !Number.isNaN(Number(saved))) {
         points = Number(saved);
       }
+      const savedBadges = JSON.parse(localStorage.getItem(this.badgesKey(userId)) || 'null');
+      if (Array.isArray(savedBadges)) {
+        badges = savedBadges.map(String);
+      }
     } catch {}
     const profile: UserGamificationProfile = existing
-      ? { ...existing, points }
-      : { userId, points, badges: ['New Student', 'Campus Helper'] };
+      ? { ...existing, points, badges }
+      : { userId, points, badges };
     this.profiles.set(userId, profile);
+    return profile;
+  }
+
+  // Replace this device's copy with the balance saved on the server.
+  public setProfile(userId: string, points: number, badges: string[]): UserGamificationProfile {
+    const profile: UserGamificationProfile = { userId, points, badges: [...badges] };
+    this.profiles.set(userId, profile);
+    this.saveProfile(userId, profile);
     return profile;
   }
 
@@ -221,9 +244,7 @@ export class RewardsEngine {
     }
 
     this.profiles.set(userId, profile);
-    try {
-      localStorage.setItem(this.storageKey(userId), String(profile.points));
-    } catch {}
+    this.saveProfile(userId, profile);
     return {
       success: true,
       message: `Successfully checked out "${item.name}"! Check your email for pickup/redemption instructions.`,
@@ -600,13 +621,15 @@ function CampusEventsAndClubsView({
       ]);
       if (evRes.ok) {
         const dbEvents = await evRes.json();
-        if (Array.isArray(dbEvents) && dbEvents.length > 0) {
+        // Use the database list even when it's empty, so deleted events don't fall back to sample data.
+        if (Array.isArray(dbEvents)) {
           setEvents(dbEvents);
         }
       }
       if (clubRes.ok) {
         const dbClubs = await clubRes.json();
-        if (Array.isArray(dbClubs) && dbClubs.length > 0) {
+        // Use the database list even when it's empty, so deleted clubs don't fall back to sample data.
+        if (Array.isArray(dbClubs)) {
           setClubs(dbClubs);
           const normEmail = currentUserEmail.trim().toLowerCase();
           const alreadyJoined = new Set<string>();
@@ -733,11 +756,13 @@ function CampusEventsAndClubsView({
         setEvents((prev) => prev.filter((item) => item.id !== ev.id));
         return;
       }
+      // Don't hide it on failure: it would come back after logging out.
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || 'Failed to delete campus event.');
     } catch (err) {
       console.error('Delete event error:', err);
+      alert('Network error deleting campus event.');
     }
-
-    setEvents((prev) => prev.filter((item) => item.id !== ev.id));
   };
 
   const handleCreateEvent = async (e: React.FormEvent) => {
@@ -858,11 +883,13 @@ function CampusEventsAndClubsView({
         setClubs((prev) => prev.filter((item) => item.id !== club.id));
         return;
       }
+      // Don't hide it on failure: it would come back after logging out.
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || 'Failed to delete club.');
     } catch (err) {
       console.error('Delete club error:', err);
+      alert('Network error deleting club.');
     }
-
-    setClubs((prev) => prev.filter((item) => item.id !== club.id));
   };
 
   const handleCreateClub = async (e: React.FormEvent) => {
@@ -1274,11 +1301,14 @@ function CampusEventsAndClubsView({
                 </div>
                 <a
                   href={
+                    (/ai\s*(and|&)\s*data\s*collective/i.test(club.orgName ?? club.name ?? '')
+                       ? 'https://discord.com/invite/rwVshDy8ua'
+                       : (club.orgName ?? club.name ?? '').toLowerCase().includes('acm')
+                        ? 'https://discord.com/invite/zYRBYU2nqD'
+                        : null) ??
                     club.discordLink ??
                     club.discordUrl ??
-                    ((club.orgName ?? club.name ?? '').toLowerCase().includes('acm')
-                      ? 'https://discord.com/invite/zYRBYU2nqD'
-                      : 'https://discord.gg/csulb')
+                    'https://discord.gg/csulb'
                   }
                   target="_blank"
                   rel="noopener noreferrer"
@@ -1415,7 +1445,16 @@ function PostgresMarketplaceFeed({
       setListings((prev) =>
         prev.map((row) =>
           row.id === listingId
-            ? { ...row, ...(data.listing || {}), status: confirmedStatus }
+            ? {
+                ...row,
+                ...(data.listing || {}),
+                // Keep the seller's email, so the Edit/Delete buttons stay for the seller.
+                seller_email:
+                  [data.listing?.seller_email, row.seller_email].find(
+                    (value) => typeof value === 'string' && value.includes('@')
+                  ) || row.seller_email,
+                status: confirmedStatus,
+              }
             : row
         )
       );
@@ -1455,7 +1494,16 @@ function PostgresMarketplaceFeed({
       setListings((prev) =>
         prev.map((row) =>
           row.id === listingId
-            ? { ...row, ...(data.listing || {}), status: confirmedStatus }
+            ? {
+                ...row,
+                ...(data.listing || {}),
+                // Keep the seller's email, so the Edit/Delete buttons stay for the seller.
+                seller_email:
+                  [data.listing?.seller_email, row.seller_email].find(
+                    (value) => typeof value === 'string' && value.includes('@')
+                  ) || row.seller_email,
+                status: confirmedStatus,
+              }
             : row
         )
       );
@@ -1614,10 +1662,9 @@ function PostgresMarketplaceFeed({
                     )}
                     <p style={{ fontSize: '11px', color: '#9CA3AF', margin: '8px 0 0 0' }}>
                       Seller:{' '}
-                      {item.seller_email ||
-                      (item.sellerId && !item.sellerId.includes('-')
-                        ? item.sellerId
-                        : 'nadhirah.michael-ho01@student.csulb.edu')}
+                      {[item.seller_email, (item as any).sellerEmail, item.sellerId].find(
+                        (value) => typeof value === 'string' && value.includes('@')
+                      ) || 'CSULB student'}
                     </p>
                   </div>
                 </div>
@@ -1987,11 +2034,26 @@ export default function App() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [currentUserAccount, setCurrentUserAccount] = useState<UserAccount | null>(null);
   const [currentSellerId, setCurrentSellerId] = useState<string>('');
+  // Profile photo shown next to the account name in the header.
+  const [headerAvatar, setHeaderAvatar] = useState<string>('');
 
   // Navigation & Form Toggle states
   const [activeTab, setActiveTab] = useState<
     'dashboard' | 'schedule' | 'map' | 'indoor' | 'directory' | 'marketplace' | 'events' | 'study-groups' | 'carpool' | 'rewards' | 'profile' | 'about'
-  >('dashboard');
+  >(() => {
+    // Reopen the tab you were on after a refresh (cleared when the browser tab closes).
+    try {
+      return (sessionStorage.getItem('activeTab') as any) || 'dashboard';
+    } catch {
+      return 'dashboard';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('activeTab', activeTab);
+    } catch {}
+  }, [activeTab]);
   const [showManualForm, setShowManualForm] = useState(false);
   const [showOcrUploader, setShowOcrUploader] = useState(false);
   const [showIcsUploader, setShowIcsUploader] = useState(false);
@@ -2013,14 +2075,27 @@ export default function App() {
     Record<string, CarpoolMatchRequest[]>
   >({});
 
+  // Restore the saved sign-in on page load, so a refresh or Back keeps you logged in.
   useEffect(() => {
-    localStorage.removeItem('sso_token');
-    localStorage.removeItem('token');
-    localStorage.removeItem('sso_user');
-    setToken(null);
-    setUser(null);
-    setCurrentUserAccount(null);
-    setCurrentSellerId('');
+    const savedToken = localStorage.getItem('sso_token');
+    const savedUser = localStorage.getItem('sso_user');
+    if (!savedToken || !savedUser) return;
+    try {
+      const parsed = JSON.parse(savedUser);
+      setToken(savedToken);
+      setUser(parsed);
+      if (parsed?.email && parsed?.role) {
+        setCurrentUserAccount({
+          email: parsed.email,
+          username: parsed.username || parsed.name || parsed.email.split('@')[0],
+          role: parsed.role,
+        });
+      }
+      if (parsed?.id) setCurrentSellerId(String(parsed.id).trim().toLowerCase());
+    } catch {
+      localStorage.removeItem('sso_token');
+      localStorage.removeItem('sso_user');
+    }
   }, []);
 
   useEffect(() => {
@@ -2080,6 +2155,7 @@ export default function App() {
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((profileData) => {
+        setHeaderAvatar(typeof profileData?.profilePicture === 'string' ? profileData.profilePicture : '');
         const apiId =
           profileData?.id ||
           profileData?.user?.id ||
@@ -2093,6 +2169,20 @@ export default function App() {
       })
       .catch(() => {});
   }, [effectiveEmail, effectiveRole, token, user?.id]);
+
+  // Clear the photo on sign-out, and show a new one as soon as it's uploaded on the Profile page.
+  useEffect(() => {
+    if (!token) setHeaderAvatar('');
+  }, [token]);
+
+  useEffect(() => {
+    const onAvatarUpdated = (e: Event) => {
+      const picture = (e as CustomEvent<{ profilePicture?: string }>).detail?.profilePicture;
+      if (typeof picture === 'string') setHeaderAvatar(picture);
+    };
+    window.addEventListener('csulb:avatar-updated', onAvatarUpdated);
+    return () => window.removeEventListener('csulb:avatar-updated', onAvatarUpdated);
+  }, []);
 
   const [userProfile, setUserProfile] = useState<UserGamificationProfile>(
     rewardsEngine.getProfile(effectiveEmail || 'guest')
@@ -2124,16 +2214,83 @@ export default function App() {
     []
   );
 
+  // --- Keep reward points the same on every device signed in to this account ---
+  // The server copy (Postgres) is loaded once after sign-in; after that, every change
+  // made on this device is saved back to the server.
+  const rewardsSyncedForRef = React.useRef<string>('');
+  const rewardsPushTimerRef = React.useRef<number | undefined>(undefined);
+  const rewardsTokenRef = React.useRef<string | null>(null);
+  rewardsTokenRef.current = token;
+
+  const pushRewardsToServer = React.useCallback((email: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    // Never save before this device has loaded the server copy, or a new device
+    // would overwrite the real balance with its starting points.
+    if (!normalizedEmail || rewardsSyncedForRef.current !== normalizedEmail || !rewardsTokenRef.current) return;
+    window.clearTimeout(rewardsPushTimerRef.current);
+    rewardsPushTimerRef.current = window.setTimeout(() => {
+      const profile = rewardsEngine.getProfile(normalizedEmail);
+      fetch('/api/v1/rewards/sync', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${rewardsTokenRef.current}`,
+        },
+        body: JSON.stringify({ points: profile.points, badges: profile.badges }),
+      }).catch(() => {
+        // Offline: the change stays on this device and is saved with the next change.
+      });
+    }, 400);
+  }, []);
+
+  useEffect(() => {
+    const normalizedEmail = (effectiveEmail || '').trim().toLowerCase();
+    if (!normalizedEmail || !token) return;
+    let cancelled = false;
+    rewardsSyncedForRef.current = '';
+
+    fetch('/api/v1/rewards/sync', { headers: { Authorization: `Bearer ${token}` } })
+      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+      .then((data) => {
+        if (cancelled) return;
+        rewardsSyncedForRef.current = normalizedEmail;
+        if (data?.profile) {
+          // Another device already saved a balance: use it here too.
+          rewardsEngine.setProfile(
+            normalizedEmail,
+            Number(data.profile.points) || 0,
+            Array.isArray(data.profile.badges) ? data.profile.badges.map(String) : []
+          );
+          setUserProfile({ ...rewardsEngine.getProfile(normalizedEmail) });
+          window.dispatchEvent(new Event('csulb:points-updated'));
+        } else {
+          // First device to sync: save this device's balance as the account's balance.
+          pushRewardsToServer(normalizedEmail);
+        }
+      })
+      .catch(() => {
+        // Server unreachable (e.g. offline): keep this device's copy and don't overwrite the server.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveEmail, token, pushRewardsToServer]);
+
   useEffect(() => {
     const refreshPoints = () => {
       if (effectiveEmail) {
-        applyPointsUpdate(effectiveEmail);
+        // Read the latest balance (other screens write it to this device's storage),
+        // show it, and save it to the server. This doesn't re-send the event, so it can't loop.
+        const latest = rewardsEngine.getProfile(effectiveEmail.trim().toLowerCase());
+        setUserProfile({ ...latest });
+        pushRewardsToServer(effectiveEmail);
       }
     };
     refreshPoints();
     window.addEventListener('csulb:points-updated', refreshPoints);
     return () => window.removeEventListener('csulb:points-updated', refreshPoints);
-  }, [effectiveEmail, applyPointsUpdate]);
+  }, [effectiveEmail, pushRewardsToServer]);
 
   const loadCarpoolPosts = React.useCallback(async () => {
     setLoadingCarpoolPosts(true);
@@ -2363,8 +2520,18 @@ export default function App() {
       return;
     }
 
+    // Spend points from the balance saved for this user, so it matches what they see
+    // and stays the same after logging out. (The server keeps its own separate balance.)
+    const localRes = rewardsEngine.purchaseItem(effectiveEmail, itemId);
+    applyPointsUpdate(effectiveEmail, () => localRes.profile);
+    if (!localRes.success) {
+      alert(localRes.message);
+      return;
+    }
+
+    // Ask the server to send the confirmation email; its balance doesn't change what's shown.
     try {
-      const res = await fetch('/api/rewards/redeem', {
+      await fetch('/api/rewards/redeem', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2374,18 +2541,9 @@ export default function App() {
           pointCost: item.cost,
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.profile) {
-        applyPointsUpdate(effectiveEmail, () => data.profile);
-        alert(data.message || `Redeemed "${item.name}"! Check your email for confirmation.`);
-        return;
-      }
     } catch {
-      // Fall back to local engine if offline/unreachable
+      // Offline: the redemption is still saved locally.
     }
-
-    const localRes = rewardsEngine.purchaseItem(effectiveEmail, itemId);
-    applyPointsUpdate(effectiveEmail, () => localRes.profile);
     alert(localRes.message);
   };
 
@@ -2807,7 +2965,22 @@ export default function App() {
             onClick={() => setShowAuthModal(true)}
             style={{ padding: '10px 16px', background: '#334151', color: '#F8FAFC', border: '1px solid #475569', borderRadius: '0.75rem', cursor: 'pointer', fontWeight: '700', fontSize: '13px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}
           >
-            {currentUserAccount ? `👤 ${currentUserAccount.username} (${currentUserAccount.role})` : '🔐 Account & Profile'}
+            {currentUserAccount ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                {headerAvatar ? (
+                  <img
+                    src={headerAvatar}
+                    alt=""
+                    style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #FFC72C', margin: '-6px 0' }}
+                  />
+                ) : (
+                  <span aria-hidden="true">👤</span>
+                )}
+                {`${currentUserAccount.username} (${currentUserAccount.role})`}
+              </span>
+            ) : (
+              '🔐 Account & Profile'
+            )}
           </button>
 
           <button
@@ -2906,6 +3079,16 @@ export default function App() {
             onNameUpdated={(newName: string) => {
               setUser((prev: any) => (prev ? { ...prev, name: newName, username: newName } : prev));
               setCurrentUserAccount((prev) => (prev ? { ...prev, username: newName } : prev));
+              // Save the new name in the database too. Logging out clears the copy in this browser,
+              // and the next login reads the name from the database.
+              fetch('/api/v1/profile', {
+                method: 'PUT',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({ name: newName }),
+              }).catch(() => {});
             }}
           />
         )}
@@ -3165,4 +3348,3 @@ export default function App() {
     </div>
   );
 }
-

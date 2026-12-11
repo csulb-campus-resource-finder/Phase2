@@ -7,5 +7,7 @@ const studyGroupRouter = Router();
 studyGroupRouter.post('/', StudyGroupController.createGroup);
 studyGroupRouter.get('/', StudyGroupController.getGroups);
 studyGroupRouter.post('/join', StudyGroupController.joinGroup);
+studyGroupRouter.post('/leave', StudyGroupController.leaveGroup);
+studyGroupRouter.post('/delete', StudyGroupController.deleteGroup);
 
 export default studyGroupRouter;

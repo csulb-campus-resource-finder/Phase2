@@ -162,6 +162,10 @@ export function ProfilePage({ onUpdate }: ProfilePageProps) {
       if (res.ok) {
         const data = await res.json();
         setProfile(prev => ({ ...prev, profilePicture: data.profilePicture }));
+        // Tell the header to show the new photo next to the account name.
+        window.dispatchEvent(
+          new CustomEvent('csulb:avatar-updated', { detail: { profilePicture: data.profilePicture } })
+        );
         setMessage('Profile picture updated successfully!');
       } else {
         const errData = await res.json();
