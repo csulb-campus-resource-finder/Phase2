@@ -1,5 +1,6 @@
 // Imports the React library and the useState hook for state management.
 import React, { useState } from 'react';
+import { checkPasswordStrength, checkUsername, PASSWORD_RULE_TEXT } from '../phase1/auth/passwordPolicy';
 
 // Imports the official CSULB logo image asset from the parent src folder
 const logoImage = new URL('../logo.png', import.meta.url).href;
@@ -67,6 +68,15 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onLoginSuccess }) => {
       return;
     }
 
+    // UC #1 ext. 4b/4c: check the username and password rules before sending.
+    const usernameProblem = checkUsername(chosenUsername);
+    const passwordProblem = checkPasswordStrength(password);
+    if (usernameProblem || passwordProblem) {
+      setError(usernameProblem || passwordProblem);
+      setLoading(false);
+      return;
+    }
+
     try {
       const response = await fetch('/api/v1/auth/register', {
         method: 'POST',
@@ -85,13 +95,49 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onLoginSuccess }) => {
       }
 
       setName(chosenUsername);
-      setStatusMessage(`Account created for "${chosenUsername}"! Sign in now to view your dashboard.`);
       setIsRegisterMode(false);
+      setStatusMessage(
+        data.confirmationEmail === 'sent'
+          ? `Account created! A confirmation email was sent to ${cleanEmail}. Signing you in…`
+          : `Account created for "${chosenUsername}"! Signing you in…`
+      );
+
+      // UC #1 step 7: sign the new student in right away (MFA still applies).
+      try {
+        await signIn(cleanEmail, chosenUsername, password);
+      } catch {
+        setStatusMessage(`Account created for "${chosenUsername}"! Sign in below to continue.`);
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
+  };
+
+  // Shared by the sign-in form and the automatic sign-in after registering.
+  const signIn = async (cleanEmail: string, cleanName: string, pwd: string) => {
+    const response = await fetch('/api/auth/sso', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, name: cleanName, password: pwd }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || 'SSO authentication failed.');
+    }
+
+    const tokenValue = data.token || data.accessToken;
+    if (tokenValue) {
+      localStorage.setItem('token', tokenValue);
+      localStorage.setItem('sso_token', tokenValue);
+    }
+
+    onLoginSuccess({
+      ...data,
+      email: data.email || cleanEmail,
+    });
   };
 
   // Asynchronous handler function executed when the SSO login form is submitted.
@@ -111,27 +157,7 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onLoginSuccess }) => {
     }
 
     try {
-      const response = await fetch('/api/auth/sso', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, name: cleanName, password }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'SSO authentication failed.');
-      }
-
-      const tokenValue = data.token || data.accessToken;
-      if (tokenValue) {
-        localStorage.setItem('token', tokenValue);
-        localStorage.setItem('sso_token', tokenValue);
-      }
-
-      onLoginSuccess({
-        ...data,
-        email: data.email || cleanEmail,
-      });
+      await signIn(cleanEmail, cleanName, password);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -344,7 +370,8 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onLoginSuccess }) => {
                 type="password" 
                 value={password} 
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
+                placeholder={isRegisterMode ? 'Create a password' : 'Enter your password'}
+                aria-describedby={isRegisterMode ? 'password-rule' : undefined}
                 style={{ 
                   width: '100%', 
                   padding: '12px 14px', 
@@ -359,6 +386,11 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onLoginSuccess }) => {
                 }} 
                 required
               />
+              {isRegisterMode && (
+                <span id="password-rule" style={{ fontSize: '11px', color: '#6B7280', marginTop: '4px', display: 'block', fontWeight: '500' }}>
+                  {PASSWORD_RULE_TEXT}
+                </span>
+              )}
             </div>
 
             {isRegisterMode && (

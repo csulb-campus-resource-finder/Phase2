@@ -37,6 +37,19 @@ export interface CreateCarpoolPostPayload {
   savedAlert?: boolean;
 }
 
+export interface CarpoolMatchQuery {
+  role: CarpoolRole | 'BOTH';
+  originArea: string;
+  destination: string;
+  departureDate: string;
+  departureTime: string;
+  userId?: string;
+}
+
+export interface MyCarpoolRequest extends CarpoolMatchRequest {
+  post: CarpoolPost | null;
+}
+
 export interface CarpoolSearchQuery {
   originArea?: string;
   destination?: string;
@@ -50,9 +63,10 @@ interface ApiResponse<T> {
   error?: string;
 }
 
+// Same-origin by default: works with the Vite dev proxy and when server.ts serves the built app.
+// Set VITE_API_BASE_URL only if the API runs on a different host.
 const DEFAULT_BASE_URL =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
-  'http://localhost:3001';
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '';
 
 async function parseApiResponse<T>(response: Response): Promise<T> {
   let body: ApiResponse<T> | null = null;
@@ -114,5 +128,42 @@ export const carpoolApi = {
       body: JSON.stringify({ requesterId, requesterName }),
     });
     return parseApiResponse<CarpoolMatchRequest>(response);
+  },
+
+  /** UC #11 step 3: compatible students (opposite role, same day, close time and route). */
+  async findMatches(query: CarpoolMatchQuery, baseUrl: string = DEFAULT_BASE_URL): Promise<CarpoolPost[]> {
+    const params = new URLSearchParams({
+      role: query.role,
+      originArea: query.originArea.trim(),
+      destination: query.destination.trim(),
+      departureDate: query.departureDate.trim(),
+      departureTime: query.departureTime.trim(),
+    });
+    if (query.userId) params.set('userId', query.userId);
+    const response = await fetch(`${baseUrl}/api/carpool/matches?${params.toString()}`);
+    return parseApiResponse<CarpoolPost[]>(response);
+  },
+
+  /** UC #11 step 7: the post owner accepts/declines, or the requester cancels. */
+  async respondToRequest(
+    requestId: string,
+    status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED',
+    actorId: string,
+    baseUrl: string = DEFAULT_BASE_URL
+  ): Promise<CarpoolMatchRequest> {
+    const response = await fetch(`${baseUrl}/api/carpool/requests/${encodeURIComponent(requestId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, actorId }),
+    });
+    return parseApiResponse<CarpoolMatchRequest>(response);
+  },
+
+  /** Ride requests this student has sent, with the post they were sent to. */
+  async listMyRequests(requesterId: string, baseUrl: string = DEFAULT_BASE_URL): Promise<MyCarpoolRequest[]> {
+    const response = await fetch(
+      `${baseUrl}/api/carpool/requests?requesterId=${encodeURIComponent(requesterId)}`
+    );
+    return parseApiResponse<MyCarpoolRequest[]>(response);
   },
 };

@@ -22,9 +22,11 @@ export const CarpoolPostForm: React.FC<CarpoolPostFormProps> = ({
   const [role, setRole] = useState<CarpoolRole>('DRIVER');
   const [originArea, setOriginArea] = useState<string>('');
   const [destination, setDestination] = useState<string>('CSULB');
-  const [departureDate, setDepartureDate] = useState<string>(
-    new Date().toISOString().slice(0, 10)
-  );
+  // Local date (toISOString() is UTC, which is already "tomorrow" on a California evening).
+  const [departureDate, setDepartureDate] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
   const [departureTime, setDepartureTime] = useState<string>('08:00');
   const [availableSeats, setAvailableSeats] = useState<number>(2);
   const [savedAlert, setSavedAlert] = useState<boolean>(false);

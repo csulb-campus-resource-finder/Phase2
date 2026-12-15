@@ -30,18 +30,21 @@ import speakeasy from 'speakeasy';
 
 // Phase 1 modules
 import { SSOService } from './phase1/auth/ssoService';
-import { scheduleRouter } from './phase1/auth/schedules/scheduleRouter';
 import { authRouter } from './phase1/backend/authRouter';
 import { mfaRouter } from './phase1/auth/mfaRouter';
 import { AuthService } from './phase1/auth/authService';
 import { busTrackerRouter } from './phase2/routes/busTrackRouter';
+import { simulatedLiveParkingSnapshot } from './phase2/services/campusPlaces';
+import { CATALOG, mergeCachedCourses, searchCatalog } from './phase1/backend/courseCatalog';
 
 // Phase 2 modules
 import { MarketplaceService } from './phase2/marketplace/marketplaceService';
 import { RewardsEngine } from './phase2/gamification/rewardsEngine';
 import { EventsAndClubsService } from './phase2/events/eventsService';
-import { sendRsvpConfirmation, sendClubRegistrationConfirmation, sendRewardRedemptionEmail } from './phase2/utils/emailService';
+import { sendRsvpConfirmation, sendClubRegistrationConfirmation, sendRewardRedemptionEmail, sendAccountConfirmationEmail } from './phase2/utils/emailService';
+import { checkPasswordStrength, checkUsername } from './phase1/auth/passwordPolicy';
 import routes from './phase2/routes/index';
+import { createCarpoolRouter } from './phase2/routes/carpoolPosts.routes';
 import marketplaceRouter from './phase2/routes/marketplace';
 import type {
   MarketplaceListing,
@@ -847,6 +850,23 @@ const handleAddCourse = async (req: any, res: any) => {
   }
 };
 
+// UC #3: search the course catalog (course → sections) before adding a class.
+app.get('/api/v1/courses/catalog', async (req: any, res: any) => {
+  const q = String(req.query.q || '').slice(0, 80);
+  const subject = String(req.query.subject || '').slice(0, 10);
+  let catalog = CATALOG;
+  try {
+    const cached = await pool.query(
+      'SELECT course_code, course_name, days, start_time, end_time, building, room FROM cached_courses LIMIT 500'
+    );
+    catalog = mergeCachedCourses(CATALOG, cached.rows);
+  } catch (err) {
+    console.warn('Course catalog: cached_courses unavailable, using seeded catalog only.');
+  }
+  const subjects = Array.from(new Set(catalog.map((c) => c.subject))).sort();
+  return res.json({ courses: searchCatalog(catalog, q, subject), subjects });
+});
+
 app.post('/api/schedules', handleAddCourse);
 app.post('/api/schedules/add', handleAddCourse);
 
@@ -975,7 +995,6 @@ app.delete('/api/schedules/:code', async (req: any, res: any) => {
   }
 });
 
-app.use('/api/schedules', scheduleRouter);
 app.use('/api/bus', busTrackerRouter);
 
 // ----------------------------------------------------
@@ -990,6 +1009,34 @@ app.post('/api/v1/auth/register', async (req: any, res: any) => {
 
     if (!cleanEmail || !cleanUsername || !password) {
       return res.status(400).json({ error: 'Missing required registration fields.' });
+    }
+
+    // UC #1 step 4 + ext. 4a–4c: validate before creating anything.
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Enter a valid email address.', field: 'email' });
+    }
+    const usernameProblem = checkUsername(cleanUsername);
+    if (usernameProblem) {
+      return res.status(400).json({ error: usernameProblem, field: 'username' });
+    }
+    const passwordProblem = checkPasswordStrength(password);
+    if (passwordProblem) {
+      return res.status(400).json({ error: passwordProblem, field: 'password' });
+    }
+    const emailTaken = await pool.query(
+      `SELECT 1 FROM users WHERE LOWER(email) = $1
+       UNION SELECT 1 FROM campus_accounts WHERE LOWER(email) = $1 LIMIT 1`,
+      [cleanEmail]
+    );
+    if (emailTaken.rows.length > 0) {
+      return res.status(400).json({ error: 'This email is already registered. Please sign in.', field: 'email' });
+    }
+    const usernameTaken = await pool.query(
+      `SELECT 1 FROM campus_accounts WHERE LOWER(username) = LOWER($1) LIMIT 1`,
+      [cleanUsername]
+    );
+    if (usernameTaken.rows.length > 0) {
+      return res.status(400).json({ error: 'This username is already taken. Please choose another.', field: 'username' });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -1015,7 +1062,19 @@ app.post('/api/v1/auth/register', async (req: any, res: any) => {
       [cleanEmail, cleanUsername, hashedPassword, assignedRole]
     );
 
-    return res.json({ success: true, account: result.rows[0] });
+    // UC #1 step 5: confirmation email (skipped when SMTP isn't configured; never blocks sign-up).
+    let confirmationEmail: 'sent' | 'not_configured' | 'failed' = 'not_configured';
+    if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
+      try {
+        await sendAccountConfirmationEmail(cleanEmail, cleanUsername);
+        confirmationEmail = 'sent';
+      } catch (mailErr: any) {
+        console.error('Account confirmation email failed:', mailErr?.message || mailErr);
+        confirmationEmail = 'failed';
+      }
+    }
+
+    return res.json({ success: true, account: result.rows[0], confirmationEmail });
   } catch (err: any) {
     console.error('Registration Error:', err);
     if (err.code === '23505') {
@@ -3403,34 +3462,6 @@ app.post(['/api/v1/clubs/:clubId/events', '/api/clubs/:clubId/events'], async (r
 });
 
 // POST exit/leave a Club -> deletes ClubMember row from NeonDB
-app.post(['/api/v1/clubs/:clubId/exit', '/api/clubs/:clubId/exit'], async (req, res) => {
-  try {
-    const clubId = String(req.params.clubId || '').trim();
-    const rawUser = req.body?.email || req.body?.userId || getUserEmailFromReq(req);
-    const dbUser = await resolvePrismaUser(rawUser);
-
-    const club = await prisma.club.findUnique({ where: { id: clubId } });
-    if (!club) {
-      return res.status(404).json({ error: 'Club not found in database.' });
-    }
-
-    await prisma.clubMember.deleteMany({
-      where: {
-        clubId: club.id,
-        userId: dbUser.id,
-      },
-    });
-
-    return res.json({
-      success: true,
-      message: `Exited ${club.name}`,
-    });
-  } catch (err: any) {
-    console.error('Club Exit DB Error:', err);
-    return res.status(500).json({ error: 'Failed to leave club in NeonDB.' });
-  }
-});
-
 // DELETE a Club -> removes related members/events/reports and deletes Club from NeonDB
 app.delete(['/api/v1/clubs/:clubId', '/api/clubs/:clubId'], async (req, res) => {
   try {
@@ -3477,6 +3508,8 @@ app.post(['/api/v1/clubs/:clubId/report-link', '/api/clubs/:clubId/report-link']
 // Mount Phase 2 routers under /api/v1 (after explicit marketplace_listings routes so existing behavior stays intact)
 app.use('/api/v1', marketplaceRouter);
 app.use('/api/v1', routes);
+// UC #11: Carpool Matching & Ride Requests (used by the Carpool tab)
+app.use('/api/carpool', createCarpoolRouter(prisma));
 
 app.post(
   '/api/v1/marketplace/chats',
@@ -3739,93 +3772,15 @@ app.post('/api/rewards/redeem', async (req: any, res: any) => {
     emailStatus,
   });
 });
-
-// Use Case #9: Geofenced Food Broadcasts & Beach Bites Alerts
-app.get('/api/v1/food-alerts', (req, res) => {
-  const zoneId = String(req.query.zoneId || 'library');
-  const now = Date.now();
-
-  const catalog = [
-    {
-      id: 'bb-usu-1',
-      name: 'Beach Bites: Leftover Catering @ USU Ballroom',
-      type: 'Beach Bites',
-      zoneId: 'usu',
-      locationLabel: 'USU East Patio',
-      distanceMeters: 85,
-      expiresAt: new Date(now + 45 * 60 * 1000).toISOString(),
-      description: 'Free boxed meals and snacks for CSULB students.',
-      perksOrHours: 'Claim while supplies last',
-    },
-    {
-      id: 'ft-ecs-1',
-      name: 'Seoul Street Taco Truck',
-      type: 'Food Truck',
-      zoneId: 'engineering-ecs',
-      locationLabel: 'ECS Courtyard Curb',
-      distanceMeters: 120,
-      description: 'Tacos, loaded fries, and iced drinks.',
-      perksOrHours: '11:00 AM – 2:30 PM',
-    },
-    {
-      id: 'rest-uhc-1',
-      name: 'Outpost Grill & Coffee',
-      type: 'Restaurant',
-      zoneId: 'horn-center',
-      locationLabel: 'Horn Center Ground Level',
-      distanceMeters: 95,
-      description: 'Coffee, breakfast burritos, and sandwiches.',
-      perksOrHours: '7:30 AM – 5:00 PM',
-    },
-  ];
-
-  const items = catalog.filter(
-    (item) =>
-      item.zoneId === zoneId &&
-      (!item.expiresAt || new Date(item.expiresAt).getTime() > now)
-  );
-
-  return res.json({ zoneId, items });
+// Use Case #8: Campus Resource Discovery – Parking Telemetry
+// Simulated sensor feed (typical demand for this day/time plus small live variation),
+// built from the same lot list the Campus Life page uses. Swap in real sensor data here.
+app.get('/api/v1/parking/telemetry', (_req, res) => {
+  const now = new Date();
+  return res.json({ lots: simulatedLiveParkingSnapshot(now), updatedAt: now.toISOString() });
 });
 
-// Use Case #10: Live Study Spot Crowd-Density Verification
-app.get('/api/v1/study-spots/crowdedness', (_req, res) => {
-  const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return res.json({
-    spots: [
-      {
-        id: 'university-library',
-        name: 'University Library',
-        zoneId: 'library',
-        floorOrArea: 'Floors 1–4 Quiet & Group Zones',
-        occupancyPercent: 68,
-        crowdLevel: 'Moderate',
-        lastUpdated: nowLabel,
-        notes: '4th floor has open individual desks; 2nd floor group tables filling up.',
-      },
-      {
-        id: 'horn-center',
-        name: 'Horn Center',
-        zoneId: 'horn-center',
-        floorOrArea: 'Undergraduate Success & Study Labs',
-        occupancyPercent: 34,
-        crowdLevel: 'Quiet',
-        lastUpdated: nowLabel,
-        notes: 'Plenty of seating and power outlets available.',
-      },
-      {
-        id: 'usu',
-        name: 'USU',
-        zoneId: 'usu',
-        floorOrArea: 'Student Union Lounges & Study Nooks',
-        occupancyPercent: 89,
-        crowdLevel: 'Busy',
-        lastUpdated: nowLabel,
-        notes: 'High foot traffic near dining and lounge areas.',
-      },
-    ],
-  });
-});
+
 
 app.get('/api/v1/food-alerts', async (req, res) => {
   try {

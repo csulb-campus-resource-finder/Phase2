@@ -295,7 +295,7 @@ model UserSchedule {
 
 model MarketplaceChat {
   id          Int                      @id @default(autoincrement())
-  listingId   Int                      @map("listing_id")
+  listingId   String                      @map("listing_id")
   buyerEmail  String                   @map("buyer_email")
   sellerEmail String                   @map("seller_email")
   createdAt   DateTime                 @default(now()) @map("created_at")

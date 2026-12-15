@@ -12,6 +12,8 @@ import { ProfilePage } from './ProfilePage';
 import MFASetup from './MFASetup';
 import { AboutPage } from './AboutPage';
 import { AuthAndProfileModal } from './AuthandProfileModal';
+import { ExternalLinks } from './ExternalLinks';
+import { OfflineBanner, OfflineFeatureNotice, OFFLINE_READY_TABS, useOnlineStatus } from './OfflineBanner';
 // Phase 2 feature imports
 import { SellerChatModal } from '../phase2/SellerChatModal';
 import { EventsAndClubsService, CampusEvent, StudentClub } from '../phase2/events/eventsService.js';
@@ -34,13 +36,15 @@ import {
 } from '../phase2/marketplace/marketplaceService.js';
 import { fetchSafeMeetupZones } from '../phase2/services/api.js';
 import { FoodAndStudySpotsPanel } from '../components/FoodAndStudySpotsPanel';
-import { CarpoolMatchSearch, type CarpoolMatchProfile } from '../components/CarpoolMatchSearch';
+import { CampusExperienceDashboard } from '../components/CampusExperienceDashboard';
+import { CarpoolMatchSearch } from '../components/CarpoolMatchSearch';
 import { CarpoolPostForm } from '../components/CarpoolPostForm';
 import { CarpoolProfileCard } from '../components/CarpoolProfileCard';
 import {
   carpoolApi,
   type CarpoolPost,
   type CarpoolMatchRequest,
+  type MyCarpoolRequest,
 } from '../phase2/services/carpool.service';
 
 // Dynamically resolves and creates URL references to asset files in src/.
@@ -2039,7 +2043,7 @@ export default function App() {
 
   // Navigation & Form Toggle states
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'schedule' | 'map' | 'indoor' | 'directory' | 'marketplace' | 'events' | 'study-groups' | 'carpool' | 'rewards' | 'profile' | 'about'
+    'dashboard' | 'schedule' | 'map' | 'indoor' | 'directory' | 'resources' | 'marketplace' | 'events' | 'campus-life' | 'study-groups' | 'carpool' | 'rewards' | 'profile' | 'about'
   >(() => {
     // Reopen the tab you were on after a refresh (cleared when the browser tab closes).
     try {
@@ -2054,6 +2058,16 @@ export default function App() {
       sessionStorage.setItem('activeTab', activeTab);
     } catch {}
   }, [activeTab]);
+
+  // UC #4 / UC #6: offline detection and quick access to emergency contacts.
+  const isOnline = useOnlineStatus();
+  const [directoryInitialTab, setDirectoryInitialTab] = useState<'all' | 'emergency'>('all');
+  const [directoryKey, setDirectoryKey] = useState(0);
+  const openEmergencyContacts = () => {
+    setDirectoryInitialTab('emergency');
+    setDirectoryKey((k) => k + 1);
+    setActiveTab('directory');
+  };
   const [showManualForm, setShowManualForm] = useState(false);
   const [showOcrUploader, setShowOcrUploader] = useState(false);
   const [showIcsUploader, setShowIcsUploader] = useState(false);
@@ -2069,7 +2083,10 @@ export default function App() {
   const [loadingCarpoolPosts, setLoadingCarpoolPosts] = useState<boolean>(false);
   const [carpoolError, setCarpoolError] = useState<string | null>(null);
   const [showCreateCarpoolForm, setShowCreateCarpoolForm] = useState<boolean>(false);
-  const [selectedCarpoolMatch, setSelectedCarpoolMatch] = useState<CarpoolMatchProfile | null>(null);
+  const [selectedCarpoolMatch, setSelectedCarpoolMatch] = useState<CarpoolPost | null>(null);
+  const [myCarpoolRequests, setMyCarpoolRequests] = useState<MyCarpoolRequest[]>([]);
+  const [respondingRequestId, setRespondingRequestId] = useState<string | null>(null);
+  const [carpoolNotice, setCarpoolNotice] = useState<string | null>(null);
   const [requestingPostId, setRequestingPostId] = useState<string | null>(null);
   const [submittedRequestsByPost, setSubmittedRequestsByPost] = useState<
     Record<string, CarpoolMatchRequest[]>
@@ -2292,18 +2309,25 @@ export default function App() {
     return () => window.removeEventListener('csulb:points-updated', refreshPoints);
   }, [effectiveEmail, pushRewardsToServer]);
 
+  // The id this student uses for carpool posts and ride requests.
+  const carpoolUserId = currentSellerId || effectiveEmail;
+
   const loadCarpoolPosts = React.useCallback(async () => {
     setLoadingCarpoolPosts(true);
     setCarpoolError(null);
     try {
       const posts = await carpoolApi.searchPosts({});
       setCarpoolPosts(Array.isArray(posts) ? posts : []);
+      if (carpoolUserId) {
+        const mine = await carpoolApi.listMyRequests(carpoolUserId).catch(() => []);
+        setMyCarpoolRequests(Array.isArray(mine) ? mine : []);
+      }
     } catch (err) {
       setCarpoolError(err instanceof Error ? err.message : 'Failed to load carpool posts.');
     } finally {
       setLoadingCarpoolPosts(false);
     }
-  }, []);
+  }, [carpoolUserId]);
 
   useEffect(() => {
     if (activeTab === 'carpool') {
@@ -2471,6 +2495,14 @@ export default function App() {
     if (effectiveEmail) applyPointsUpdate(effectiveEmail);
   };
 
+  // UC #12: community actions go through the same rewardsEngine + Postgres sync as RSVPs.
+  const handleCommunityActionPoints = (points: number, reason: string): boolean => {
+    if (!effectiveEmail) return false;
+    rewardsEngine.awardPoints(effectiveEmail, points, reason);
+    applyPointsUpdate(effectiveEmail);
+    return true;
+  };
+
   const handleCarpoolPostCreated = (created: CarpoolPost) => {
     setCarpoolPosts((prev) => [created, ...prev]);
     setShowCreateCarpoolForm(false);
@@ -2501,11 +2533,42 @@ export default function App() {
         ...prev,
         [post.id]: [...(prev[post.id] ?? []), createdRequest],
       }));
-      alert(`Match request sent to ${post.displayName} (Status: ${createdRequest.status}).`);
+      setCarpoolNotice(`Ride request sent to ${post.displayName}. You'll see their answer under "My Ride Requests".`);
+      const mine = await carpoolApi.listMyRequests(requesterId).catch(() => null);
+      if (mine) setMyCarpoolRequests(mine);
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed to send carpool match request.');
     } finally {
       setRequestingPostId(null);
+    }
+  };
+
+  // UC #11 step 7: the student who posted the ride accepts or declines a request;
+  // the requester can cancel their own pending request.
+  const handleRespondCarpoolRequest = async (
+    requestId: string,
+    status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED'
+  ) => {
+    if (!carpoolUserId) {
+      alert('Please sign in with your CSULB email to respond to ride requests.');
+      return;
+    }
+    setRespondingRequestId(requestId);
+    try {
+      await carpoolApi.respondToRequest(requestId, status, carpoolUserId);
+      setCarpoolNotice(
+        status === 'ACCEPTED'
+          ? 'Ride request accepted. The rider can now see the match is confirmed.'
+          : status === 'DECLINED'
+            ? 'Ride request declined.'
+            : 'Your ride request was cancelled.'
+      );
+      setSubmittedRequestsByPost({});
+      await loadCarpoolPosts();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to update the ride request.');
+    } finally {
+      setRespondingRequestId(null);
     }
   };
 
@@ -3032,6 +3095,10 @@ export default function App() {
       {showIcsUploader && <ICSUploader onUploadSuccess={handleSyncSuccess} />}
       {showManualForm && <ScheduleUploadForm onUploadSuccess={handleSyncSuccess} />}
 
+      {!isOnline && (
+        <OfflineBanner onOpenEmergency={openEmergencyContacts} onOpenMap={() => setActiveTab('map')} />
+      )}
+
       {/* Navigation Tabs Bar */}
       <div style={{ display: 'flex', gap: '12px', marginBottom: '24px', flexWrap: 'wrap' }}>
         <button onClick={() => setActiveTab('dashboard')} style={{ padding: '10px 18px', background: activeTab === 'dashboard' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'dashboard' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
@@ -3049,11 +3116,17 @@ export default function App() {
         <button onClick={() => setActiveTab('directory')} style={{ padding: '10px 18px', background: activeTab === 'directory' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'directory' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🤝 Basic Needs
         </button>
+        <button onClick={() => setActiveTab('resources')} style={{ padding: '10px 18px', background: activeTab === 'resources' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'resources' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
+          🏛️ Official Resources
+        </button>
         <button onClick={() => setActiveTab('marketplace')} style={{ padding: '10px 18px', background: activeTab === 'marketplace' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'marketplace' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🛍️ Marketplace
         </button>
         <button onClick={() => setActiveTab('events')} style={{ padding: '10px 18px', background: activeTab === 'events' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'events' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           🎉 Events & Clubs
+        </button>
+        <button onClick={() => setActiveTab('campus-life')} style={{ padding: '10px 18px', background: activeTab === 'campus-life' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'campus-life' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
+          🧭 Campus Life
         </button>
         <button onClick={() => setActiveTab('study-groups')} style={{ padding: '10px 18px', background: activeTab === 'study-groups' ? '#FFC72C' : '#FFFFFF', color: activeTab === 'study-groups' ? '#111827' : '#4B5563', border: '1px solid #D1D5DB', borderRadius: '0.75rem', fontWeight: '800', fontSize: '14px', cursor: 'pointer' }}>
           📚 Study Groups
@@ -3074,6 +3147,9 @@ export default function App() {
 
       {/* Render Active Tab Content */}
       <div style={{ background: '#FFFFFF', padding: '2rem', borderRadius: '1.25rem', border: '1px solid #E5E7EB', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
+        {!isOnline && !(OFFLINE_READY_TABS as readonly string[]).includes(activeTab) && (
+          <OfflineFeatureNotice onOpenEmergency={openEmergencyContacts} />
+        )}
         {activeTab === 'dashboard' && (
           <PersonalDashboard
             onNameUpdated={(newName: string) => {
@@ -3095,7 +3171,10 @@ export default function App() {
         {activeTab === 'schedule' && <ScheduleViewer key={scheduleRefreshKey} />}
         {activeTab === 'map' && <CampusMap />}
         {activeTab === 'indoor' && <IndoorNavigator />}
-        {activeTab === 'directory' && <BasicNeedsDirectory />}
+        {activeTab === 'directory' && (
+          <BasicNeedsDirectory key={directoryKey} initialTab={directoryInitialTab} />
+        )}
+        {activeTab === 'resources' && <ExternalLinks />}
         {activeTab === 'marketplace' && (
           <>
             {showCreateListingForm && effectiveEmail && effectiveRole && (
@@ -3123,6 +3202,14 @@ export default function App() {
             />
             <FoodAndStudySpotsPanel />
           </div>
+        )}
+        {activeTab === 'campus-life' && (
+          <CampusExperienceDashboard
+            currentUserEmail={effectiveEmail || 'guest@student.csulb.edu'}
+            currentPoints={userProfile.points}
+            onPointsEarned={handleCommunityActionPoints}
+            onOpenSchedule={() => setActiveTab('schedule')}
+          />
         )}
         {activeTab === 'study-groups' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
@@ -3171,11 +3258,62 @@ export default function App() {
               />
             )}
 
+            {carpoolNotice && (
+              <div
+                role="status"
+                style={{ padding: '10px 14px', borderRadius: '0.75rem', background: '#EFF6FF', color: '#1E40AF', fontSize: '13px', fontWeight: 700, display: 'flex', justifyContent: 'space-between', gap: '10px' }}
+              >
+                <span>{carpoolNotice}</span>
+                <button type="button" onClick={() => setCarpoolNotice(null)} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: '#1E40AF', cursor: 'pointer', fontWeight: 800 }}>
+                  ✕
+                </button>
+              </div>
+            )}
+
             <CarpoolMatchSearch
-              initialOriginZip="90501"
-              initialDestinationZone="CSULB Main / Lot E1"
+              currentUserId={carpoolUserId}
+              initialDestination="CSULB"
               onSelectMatch={(match) => setSelectedCarpoolMatch(match)}
+              onRequestMatch={handleRequestCarpoolMatch}
+              requestingPostId={requestingPostId}
             />
+
+            {myCarpoolRequests.length > 0 && (
+              <section>
+                <h3 style={{ margin: '0 0 10px', fontSize: '18px', fontWeight: 800, color: '#111827' }}>
+                  📨 My Ride Requests
+                </h3>
+                <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {myCarpoolRequests.map((req) => (
+                    <li
+                      key={req.requestId}
+                      style={{ border: '1px solid #E5E7EB', borderRadius: '0.75rem', padding: '10px 14px', background: '#FFFFFF', fontSize: '13px', color: '#374151', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}
+                    >
+                      <span>
+                        {req.post
+                          ? `${req.post.displayName}: ${req.post.originArea} → ${req.post.destination} (${req.post.departureDate} ${req.post.departureTime})`
+                          : 'Post removed'}{' '}
+                        —{' '}
+                        <strong style={{ color: req.status === 'ACCEPTED' ? '#059669' : req.status === 'DECLINED' ? '#DC2626' : '#92400E' }}>
+                          {req.status === 'ACCEPTED' ? '✓ Match confirmed' : req.status === 'DECLINED' ? 'Declined' : req.status === 'CANCELLED' ? 'Cancelled' : 'Waiting for reply'}
+                        </strong>
+                        {req.status === 'DECLINED' && ' — search above to find other matches.'}
+                      </span>
+                      {req.status === 'PENDING' && (
+                        <button
+                          type="button"
+                          disabled={respondingRequestId === req.requestId}
+                          onClick={() => handleRespondCarpoolRequest(req.requestId, 'CANCELLED')}
+                          style={{ padding: '6px 10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB', background: '#FFFFFF', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}
+                        >
+                          Cancel request
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             {selectedCarpoolMatch && (
               <div
@@ -3192,14 +3330,10 @@ export default function App() {
                 }}
               >
                 <div style={{ fontSize: '13px', color: '#002B49' }}>
-                  <strong>Selected Match ({selectedCarpoolMatch.role}):</strong> ID{' '}
-                  <code>{selectedCarpoolMatch.id}</code> | User <code>{selectedCarpoolMatch.userId}</code> |
-                  ZIP {selectedCarpoolMatch.originZip} → {selectedCarpoolMatch.destinationZone} | Departure{' '}
-                  {selectedCarpoolMatch.departureTime} | Days:{' '}
-                  {selectedCarpoolMatch.preferredDays.join(', ') || 'Flexible'} | Seats:{' '}
-                  {selectedCarpoolMatch.availableSeats} | Active:{' '}
-                  {selectedCarpoolMatch.isActive ? 'Yes' : 'No'}
-                  {selectedCarpoolMatch.createdAt ? ` | Created: ${selectedCarpoolMatch.createdAt}` : ''}
+                  <strong>Selected Match ({selectedCarpoolMatch.role}):</strong> {selectedCarpoolMatch.displayName} |{' '}
+                  {selectedCarpoolMatch.originArea} → {selectedCarpoolMatch.destination} |{' '}
+                  {selectedCarpoolMatch.departureDate} at {selectedCarpoolMatch.departureTime} | Seats:{' '}
+                  {selectedCarpoolMatch.role === 'DRIVER' ? selectedCarpoolMatch.availableSeats : 'N/A (Rider)'}
                 </div>
                 <button
                   type="button"
@@ -3246,8 +3380,11 @@ export default function App() {
                   {carpoolPosts.map((post) => {
                     const allRequests = [
                       ...(post.requests ?? []),
-                      ...(submittedRequestsByPost[post.id] ?? []),
+                      ...(submittedRequestsByPost[post.id] ?? []).filter(
+                        (extra) => !(post.requests ?? []).some((r) => r.requestId === extra.requestId)
+                      ),
                     ];
+                    const isMyPost = Boolean(carpoolUserId) && post.userId === carpoolUserId;
 
                     return (
                       <div
@@ -3264,9 +3401,14 @@ export default function App() {
                       >
                         <CarpoolProfileCard
                           post={post}
-                          onRequestMatch={handleRequestCarpoolMatch}
+                          onRequestMatch={isMyPost ? undefined : handleRequestCarpoolMatch}
                           isRequesting={requestingPostId === post.id}
                         />
+                        {isMyPost && (
+                          <span style={{ fontSize: '11px', fontWeight: 800, color: '#7C3AED', padding: '0 4px' }}>
+                            Your post — respond to requests below
+                          </span>
+                        )}
 
                         <div style={{ fontSize: '12px', color: '#4B5563', padding: '0 4px' }}>
                           <div>
@@ -3282,9 +3424,28 @@ export default function App() {
                               <strong>Match Requests ({allRequests.length}):</strong>
                               <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
                                 {allRequests.map((req) => (
-                                  <li key={req.requestId}>
-                                    {req.requesterName} ({req.requesterId}) &mdash;{' '}
-                                    <strong>{req.status}</strong> ({req.updatedAt})
+                                  <li key={req.requestId} style={{ marginBottom: '4px' }}>
+                                    {req.requesterName} &mdash; <strong>{req.status}</strong>
+                                    {isMyPost && req.status === 'PENDING' && (
+                                      <span style={{ display: 'inline-flex', gap: '6px', marginLeft: '8px' }}>
+                                        <button
+                                          type="button"
+                                          disabled={respondingRequestId === req.requestId}
+                                          onClick={() => handleRespondCarpoolRequest(req.requestId, 'ACCEPTED')}
+                                          style={{ padding: '3px 10px', borderRadius: '0.5rem', border: 'none', background: '#10B981', color: '#FFFFFF', fontWeight: 800, fontSize: '11px', cursor: 'pointer' }}
+                                        >
+                                          Accept
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={respondingRequestId === req.requestId}
+                                          onClick={() => handleRespondCarpoolRequest(req.requestId, 'DECLINED')}
+                                          style={{ padding: '3px 10px', borderRadius: '0.5rem', border: 'none', background: '#EF4444', color: '#FFFFFF', fontWeight: 800, fontSize: '11px', cursor: 'pointer' }}
+                                        >
+                                          Decline
+                                        </button>
+                                      </span>
+                                    )}
                                   </li>
                                 ))}
                               </ul>

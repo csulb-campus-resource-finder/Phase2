@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { checkPasswordStrength, checkUsername } from '../phase1/auth/passwordPolicy';
 
 interface UserAccount {
   email: string;
@@ -98,6 +99,16 @@ export const AuthAndProfileModal: React.FC<AuthAndProfileProps> = ({
       setErrorMsg(isRegistering ? 'Both email and role are required.' : 'Email is required.');
       setLoading(false);
       return;
+    }
+
+    if (isRegistering) {
+      // UC #1 ext. 4b/4c
+      const problem = checkUsername(username) || checkPasswordStrength(password);
+      if (problem) {
+        setErrorMsg(problem);
+        setLoading(false);
+        return;
+      }
     }
 
     const endpoint = isRegistering ? '/api/v1/auth/register' : '/api/v1/auth/login';

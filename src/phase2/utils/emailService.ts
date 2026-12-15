@@ -102,3 +102,31 @@ export const sendRewardRedemptionEmail = async (
 
   return await transporter.sendMail(mailOptions);
 };
+// UC #1 step 5: confirmation email sent after a new account is created.
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string
+  ));
+}
+
+export const sendAccountConfirmationEmail = async (userEmail: string, username: string) => {
+  const appUrl = process.env.APP_BASE_URL || 'http://localhost:5173';
+  const mailOptions = {
+    from:
+      process.env.SMTP_FROM ||
+      process.env.EMAIL_USER ||
+      '"Campus Resource Finder" <noreply@csulb.edu>',
+    to: userEmail,
+    subject: 'Confirm your Campus Resource Finder account',
+    html: `
+      <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px solid #FFC72C; border-radius: 10px;">
+        <h2 style="color: #002B49;">Welcome to CSULB Campus Resource Finder 🌴</h2>
+        <p>Hi ${escapeHtml(username)},</p>
+        <p>Your account for <strong>${escapeHtml(userEmail)}</strong> has been created.</p>
+        <p>You can sign in any time at <a href="${appUrl}">${appUrl}</a>.</p>
+        <p style="font-size: 12px; color: #666;">If you didn't create this account, reply to this email and we'll remove it.</p>
+      </div>
+    `,
+  };
+  return await transporter.sendMail(mailOptions);
+};

@@ -491,6 +491,12 @@ export const CampusMap: React.FC = () => {
   const [copiedCoords, setCopiedCoords] = useState<boolean>(false);
   const [mapError, setMapError] = useState<string | null>(null);
   const [mapReady, setMapReady] = useState<boolean>(false);
+  // UC #2: live location (ext. 1a) and walk/drive ETA (step 5)
+  const [userLocation, setUserLocation] = useState<google.maps.LatLngLiteral | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [travelMode, setTravelMode] = useState<'WALKING' | 'DRIVING'>('WALKING');
+  const locationWatchIdRef = useRef<number | null>(null);
+  const userMarkerRef = useRef<google.maps.Marker | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<google.maps.Map | null>(null);
@@ -739,9 +745,10 @@ export const CampusMap: React.FC = () => {
       lng: selectedResource.lng,
     };
 
+    const origin = userLocation ?? ROUTE_ORIGIN;
     const isSamePoint =
-      Math.abs(ROUTE_ORIGIN.lat - destination.lat) < 1e-6 &&
-      Math.abs(ROUTE_ORIGIN.lng - destination.lng) < 1e-6;
+      Math.abs(origin.lat - destination.lat) < 1e-6 &&
+      Math.abs(origin.lng - destination.lng) < 1e-6;
 
     if (isSamePoint) {
       setZoomNotice(
@@ -753,7 +760,7 @@ export const CampusMap: React.FC = () => {
     const drawFallbackLine = () => {
       routePolylineRef.current = new google.maps.Polyline({
         map,
-        path: [ROUTE_ORIGIN, destination],
+        path: [origin, destination],
         strokeColor: '#002B49',
         strokeOpacity: 0.95,
         strokeWeight: 5,
@@ -766,9 +773,9 @@ export const CampusMap: React.FC = () => {
       const directionsService = new google.maps.DirectionsService();
       directionsService.route(
         {
-          origin: ROUTE_ORIGIN,
+          origin,
           destination,
-          travelMode: google.maps.TravelMode.WALKING,
+          travelMode: google.maps.TravelMode[travelMode],
         },
         (result, status) => {
           if (status === google.maps.DirectionsStatus.OK && result?.routes?.[0]?.overview_path) {
@@ -784,7 +791,7 @@ export const CampusMap: React.FC = () => {
             const leg = result.routes[0].legs?.[0];
             if (leg?.distance?.text && leg?.duration?.text) {
               setZoomNotice(
-                `Walking route to ${selectedResource.name}: ${leg.distance.text} (${leg.duration.text})`
+                `${travelMode === 'DRIVING' ? 'Driving' : 'Walking'} route to ${selectedResource.name}${userLocation ? ' from your location' : ''}: ${leg.distance.text} (${leg.duration.text})`
               );
             }
           } else {
@@ -795,7 +802,83 @@ export const CampusMap: React.FC = () => {
     } else {
       drawFallbackLine();
     }
-  }, [mapReady, isRoutingActive, selectedResource]);
+  }, [mapReady, isRoutingActive, selectedResource, userLocation, travelMode]);
+
+  // UC #2: show the student's live location on the map.
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!mapReady || !map || !userLocation) return;
+    if (!userMarkerRef.current) {
+      userMarkerRef.current = new google.maps.Marker({
+        map,
+        position: userLocation,
+        title: 'You are here',
+        zIndex: 1000,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          scale: 8,
+          fillColor: '#2563EB',
+          fillOpacity: 1,
+          strokeColor: '#FFFFFF',
+          strokeWeight: 3,
+        },
+      });
+    } else {
+      userMarkerRef.current.setPosition(userLocation);
+      userMarkerRef.current.setMap(map);
+    }
+  }, [mapReady, userLocation]);
+
+  // Stop watching location when the map tab closes.
+  useEffect(() => {
+    return () => {
+      if (locationWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(locationWatchIdRef.current);
+      }
+      userMarkerRef.current?.setMap(null);
+    };
+  }, []);
+
+  const handleUseMyLocation = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocationError(
+        "Location services aren't available in this browser. Turn on location in your device settings or use a browser that supports it."
+      );
+      return;
+    }
+    setLocationError(null);
+    if (locationWatchIdRef.current !== null) navigator.geolocation.clearWatch(locationWatchIdRef.current);
+    locationWatchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setLocationError(null);
+      },
+      (err) => {
+        setLocationError(
+          err.code === err.PERMISSION_DENIED
+            ? 'Location services are off for this app. Turn on location in your browser or phone settings (Settings → Privacy → Location Services), then tap "Use my location" again.'
+            : "Couldn't find your location right now. Check that location services are on and try again."
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 10000 }
+    );
+  };
+
+  // Straight-line estimate shown before a full route is drawn.
+  const etaOrigin = userLocation ?? ROUTE_ORIGIN;
+  const etaMeters = (() => {
+    const R = 6371000;
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const dLat = toRad(selectedResource.lat - etaOrigin.lat);
+    const dLng = toRad(selectedResource.lng - etaOrigin.lng);
+    const h =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(etaOrigin.lat)) * Math.cos(toRad(selectedResource.lat)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  })();
+  const etaWalkMinutes = Math.max(1, Math.round(etaMeters / 80));
+  // Driving: ~25 km/h on surface streets plus ~3 minutes to park.
+  const etaDriveMinutes = Math.max(2, Math.round(etaMeters / 420) + 3);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1120,6 +1203,11 @@ export const CampusMap: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {filteredResources.length === 0 && (
+              <p role="status" style={{ margin: 0, padding: '12px 14px', borderRadius: '0.75rem', background: '#FEF2F2', color: '#991B1B', fontSize: '13px', fontWeight: 700 }}>
+                No campus locations match "{searchQuery.trim()}". Try a building code like USU, VEC or G3, or a different name.
+              </p>
+            )}
             {filteredResources.map((res) => (
               <div
                 key={res.id}
@@ -1441,7 +1529,9 @@ export const CampusMap: React.FC = () => {
                 }}
               />
               {selectedResource.status} &nbsp;•&nbsp;{' '}
-              <span style={{ color: '#4B5563' }}>{selectedResource.walkTime}</span> &nbsp;•&nbsp;{' '}
+              <span style={{ color: '#4B5563' }}>
+                🚶 {etaWalkMinutes} min • 🚗 {etaDriveMinutes} min{userLocation ? ' from you' : ' from campus center'}
+              </span> &nbsp;•&nbsp;{' '}
               <span style={{ color: '#4B5563' }}>{selectedResource.amenities}</span>
             </p>
           </div>
@@ -1532,6 +1622,34 @@ export const CampusMap: React.FC = () => {
           </div>
         )}
 
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={handleUseMyLocation}
+            style={{ padding: '8px 14px', borderRadius: '999px', border: '1.5px solid #2563EB', background: userLocation ? '#DBEAFE' : '#FFFFFF', color: '#1D4ED8', fontWeight: 800, fontSize: '13px', cursor: 'pointer' }}
+          >
+            📍 {userLocation ? 'Using my location' : 'Use my location'}
+          </button>
+          <div role="group" aria-label="Travel mode" style={{ display: 'flex', gap: '6px' }}>
+            {(['WALKING', 'DRIVING'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={travelMode === mode}
+                onClick={() => setTravelMode(mode)}
+                style={{ padding: '8px 14px', borderRadius: '999px', border: travelMode === mode ? 'none' : '1px solid #D1D5DB', background: travelMode === mode ? '#002B49' : '#FFFFFF', color: travelMode === mode ? '#FFC72C' : '#374151', fontWeight: 800, fontSize: '13px', cursor: 'pointer' }}
+              >
+                {mode === 'WALKING' ? `🚶 Walk (${etaWalkMinutes} min)` : `🚗 Drive (${etaDriveMinutes} min)`}
+              </button>
+            ))}
+          </div>
+        </div>
+        {locationError && (
+          <p role="alert" style={{ margin: 0, background: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA', borderRadius: '0.5rem', padding: '8px 12px', fontSize: '13px', fontWeight: 700 }}>
+            {locationError}
+          </p>
+        )}
+
         <div style={{ display: 'flex', gap: '12px', marginTop: '4px', flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -1554,7 +1672,7 @@ export const CampusMap: React.FC = () => {
               boxShadow: '0 4px 12px rgba(255, 199, 44, 0.35)',
             }}
           >
-            <span>🧭 Show route on map</span>
+            <span>🧭 Go — show {travelMode === 'DRIVING' ? 'driving' : 'walking'} route</span>
           </button>
 
           <button

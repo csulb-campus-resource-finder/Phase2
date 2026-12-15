@@ -104,9 +104,19 @@ const directoryData: ResourceItem[] = [
   }
 ];
 
-export const BasicNeedsDirectory: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'all' | 'basic-needs' | 'emergency'>('all');
+type DirectoryTab = 'all' | 'basic-needs' | 'emergency';
+
+/** Phone number digits for tel: links and copying, e.g. "tel:5629854101" -> "(562) 985-4101". */
+function formatPhone(actionUrl: string): string {
+  const digits = actionUrl.replace(/\D/g, '');
+  return digits.length === 10 ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : digits;
+}
+
+export const BasicNeedsDirectory: React.FC<{ initialTab?: DirectoryTab }> = ({ initialTab = 'all' }) => {
+  const [activeTab, setActiveTab] = useState<DirectoryTab>(initialTab);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  // UC #6 ext. 4a: when a device can't place calls, copy the number and show the office.
+  const [copyNotice, setCopyNotice] = useState<{ id: string; text: string } | null>(null);
 
   const filteredResources = directoryData.filter(item => {
     const matchesTab = activeTab === 'all' || item.category === activeTab;
@@ -125,8 +135,18 @@ export const BasicNeedsDirectory: React.FC = () => {
         // Trigger phone dialer on mobile
         window.location.href = res.actionUrl;
       } else {
-        // Show clean contact info alert on desktop instead of a blank page
-        alert(`🚨 Emergency Contact\n\n${res.title}\nDirect Line: ${res.contact}`);
+        // No phone on this device: copy the number to the clipboard and show where the office is.
+        const number = formatPhone(res.actionUrl);
+        const show = (copied: boolean) =>
+          setCopyNotice({
+            id: res.id,
+            text: `${copied ? `Copied ${number} to your clipboard.` : `Call ${number}.`} This device can't place calls — dial from a phone, or go to ${res.location}. In an emergency, dial 911.`,
+          });
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(number).then(() => show(true), () => show(false));
+        } else {
+          show(false);
+        }
       }
     }
   };
@@ -177,6 +197,17 @@ export const BasicNeedsDirectory: React.FC = () => {
         </div>
       </div>
 
+      <p style={{ margin: '0 0 14px', fontSize: '12px', fontWeight: 700, color: '#065F46' }}>
+        ✅ Saved on this device — these contacts and hours work without Wi-Fi or cell data.
+      </p>
+
+      {/* No search matches */}
+      {filteredResources.length === 0 && (
+        <p role="status" style={{ fontSize: '14px', color: '#6B7280', fontWeight: 600 }}>
+          No resources match "{searchQuery.trim()}". Try "pantry", "police" or "counseling". In an emergency, dial 911.
+        </p>
+      )}
+
       {/* Resources Grid */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))', gap: '16px' }}>
         {filteredResources.map(res => (
@@ -220,6 +251,11 @@ export const BasicNeedsDirectory: React.FC = () => {
             >
               {res.actionLabel}
             </a>
+            {copyNotice?.id === res.id && (
+              <p role="status" style={{ margin: 0, fontSize: '13px', fontWeight: 700, color: '#991B1B', background: '#FEF2F2', borderRadius: '0.5rem', padding: '8px 10px' }}>
+                {copyNotice.text}
+              </p>
+            )}
           </div>
         ))}
       </div>
