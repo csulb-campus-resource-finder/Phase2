@@ -34,6 +34,7 @@ import {
   findOverflowLot,
   rankLotsForDestination,
 } from '../phase2/services/campusPlaces';
+import { ParkingGoogleMap } from './ParkingGoogleMap';
 
 const NAVY = '#002B49';
 const GOLD = '#FFC72C';
@@ -594,79 +595,90 @@ export const CampusExperienceDashboard: React.FC<CampusExperienceDashboardProps>
             })}
           </div>
         ) : (
-          <div style={{ border: '1px solid #CBD5E1', borderRadius: '0.8rem', background: '#F8FAFC', padding: '8px' }}>
-            <svg
-              viewBox={`0 0 ${MAP_W} ${MAP_H}`}
-              width="100%"
-              role="img"
-              aria-label={`Parking map. Destination ${destination.name}. ${rankedLots.map((l) => `${l.name} ${l.status} ${l.occupancyPercent}%`).join(', ')}`}
-            >
-              {CAMPUS_BUILDINGS.map((b) => {
-                const p = project(b);
-                const isDest = b.id === destination.id;
-                return (
-                  <g key={b.id}>
-                    <rect x={p.x - (isDest ? 9 : 5)} y={p.y - (isDest ? 9 : 5)} width={isDest ? 18 : 10} height={isDest ? 18 : 10} rx={3} fill={isDest ? GOLD : '#CBD5E1'} stroke={isDest ? NAVY : 'none'} strokeWidth={2}>
-                      <title>{b.name}</title>
-                    </rect>
-                    {isDest && (
-                      <text
-                        x={p.x > MAP_W * 0.6 ? p.x - 14 : p.x + 14}
-                        y={p.y + 4}
-                        textAnchor={p.x > MAP_W * 0.6 ? 'end' : 'start'}
-                        fontSize={12}
-                        fontWeight={800}
-                        fill={NAVY}
+          <>
+            <ParkingGoogleMap
+              lots={rankedLots}
+              destination={destination}
+              selectedLotId={selectedLotId}
+              overflowLotId={selectedOverflow?.id}
+              onSelectLot={setSelectedLotId}
+              fallback={
+              <div style={{ border: '1px solid #CBD5E1', borderRadius: '0.8rem', background: '#F8FAFC', padding: '8px' }}>
+                <svg
+                  viewBox={`0 0 ${MAP_W} ${MAP_H}`}
+                  width="100%"
+                  role="img"
+                  aria-label={`Parking map. Destination ${destination.name}. ${rankedLots.map((l) => `${l.name} ${l.status} ${l.occupancyPercent}%`).join(', ')}`}
+                >
+                  {CAMPUS_BUILDINGS.map((b) => {
+                    const p = project(b);
+                    const isDest = b.id === destination.id;
+                    return (
+                      <g key={b.id}>
+                        <rect x={p.x - (isDest ? 9 : 5)} y={p.y - (isDest ? 9 : 5)} width={isDest ? 18 : 10} height={isDest ? 18 : 10} rx={3} fill={isDest ? GOLD : '#CBD5E1'} stroke={isDest ? NAVY : 'none'} strokeWidth={2}>
+                          <title>{b.name}</title>
+                        </rect>
+                        {isDest && (
+                          <text
+                            x={p.x > MAP_W * 0.6 ? p.x - 14 : p.x + 14}
+                            y={p.y + 4}
+                            textAnchor={p.x > MAP_W * 0.6 ? 'end' : 'start'}
+                            fontSize={12}
+                            fontWeight={800}
+                            fill={NAVY}
+                          >
+                            ★ {b.name}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                  {selectedOverflow && (() => {
+                    const a = project(selectedOverflow);
+                    const b = project(destination);
+                    return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#16A34A" strokeWidth={3} strokeDasharray="6 5" />;
+                  })()}
+                  {rankedLots.map((lot) => {
+                    const p = project(lot);
+                    const isSelected = selectedLotId === lot.id;
+                    return (
+                      <g
+                        key={lot.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${lot.name}, ${lot.status}, ${lot.occupancyPercent}% full, ${lot.walkMinutes} minute walk`}
+                        onClick={() => setSelectedLotId(isSelected ? null : lot.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedLotId(isSelected ? null : lot.id);
+                          }
+                        }}
+                        style={{ cursor: 'pointer' }}
                       >
-                        ★ {b.name}
-                      </text>
-                    )}
-                  </g>
-                );
-              })}
-              {selectedOverflow && (() => {
-                const a = project(selectedOverflow);
-                const b = project(destination);
-                return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#16A34A" strokeWidth={3} strokeDasharray="6 5" />;
-              })()}
-              {rankedLots.map((lot) => {
-                const p = project(lot);
-                const isSelected = selectedLotId === lot.id;
-                return (
-                  <g
-                    key={lot.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${lot.name}, ${lot.status}, ${lot.occupancyPercent}% full, ${lot.walkMinutes} minute walk`}
-                    onClick={() => setSelectedLotId(isSelected ? null : lot.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedLotId(isSelected ? null : lot.id);
-                      }
-                    }}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <circle cx={p.x} cy={p.y} r={isSelected ? 15 : 12} fill={STATUS_DOT[lot.status]} stroke={isSelected ? NAVY : '#FFFFFF'} strokeWidth={3} />
-                    <text x={p.x} y={p.y - 18} fontSize={11} fontWeight={800} textAnchor="middle" fill="#111827">
-                      {lot.name.replace(' Parking Lot', '').replace(' Parking Structure', ' Str.')} {lot.occupancyPercent}%
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-            <div style={{ display: 'flex', gap: '14px', fontSize: '11px', color: '#4B5563', padding: '4px 8px', flexWrap: 'wrap' }}>
-              <span><span style={{ color: STATUS_DOT.Green }}>●</span> Under 70%</span>
-              <span><span style={{ color: STATUS_DOT.Yellow }}>●</span> 70–89%</span>
-              <span><span style={{ color: STATUS_DOT.Red }}>●</span> 90%+ (near full)</span>
-              <span>★ Destination • tap a lot for details</span>
-            </div>
-            {selectedLot && (
-              <p style={{ margin: '6px 8px', fontSize: '13px', color: '#1F2937' }}>
-                <strong>{selectedLot.name}</strong>: {selectedLot.occupancyPercent}% full, ~{selectedLot.estimatedSpots} spots, {selectedLot.walkMinutes} min walk to {destination.name}.
-              </p>
-            )}
-          </div>
+                        <circle cx={p.x} cy={p.y} r={isSelected ? 15 : 12} fill={STATUS_DOT[lot.status]} stroke={isSelected ? NAVY : '#FFFFFF'} strokeWidth={3} />
+                        <text x={p.x} y={p.y - 18} fontSize={11} fontWeight={800} textAnchor="middle" fill="#111827">
+                          {lot.name.replace(' Parking Lot', '').replace(' Parking Structure', ' Str.')} {lot.occupancyPercent}%
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+                <div style={{ display: 'flex', gap: '14px', fontSize: '11px', color: '#4B5563', padding: '4px 8px', flexWrap: 'wrap' }}>
+                  <span><span style={{ color: STATUS_DOT.Green }}>●</span> Under 70%</span>
+                  <span><span style={{ color: STATUS_DOT.Yellow }}>●</span> 70–89%</span>
+                  <span><span style={{ color: STATUS_DOT.Red }}>●</span> 90%+ (near full)</span>
+                  <span>★ Destination • tap a lot for details</span>
+                </div>
+                {selectedLot && (
+                  <p style={{ margin: '6px 8px', fontSize: '13px', color: '#1F2937' }}>
+                    <strong>{selectedLot.name}</strong>: {selectedLot.occupancyPercent}% full, ~{selectedLot.estimatedSpots} spots, {selectedLot.walkMinutes} min walk to {destination.name}.
+                  </p>
+                )}
+              </div>
+              }
+            />
+          </>
         )}
       </section>
 

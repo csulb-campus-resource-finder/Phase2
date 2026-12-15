@@ -45,6 +45,7 @@ import { sendRsvpConfirmation, sendClubRegistrationConfirmation, sendRewardRedem
 import { checkPasswordStrength, checkUsername } from './phase1/auth/passwordPolicy';
 import routes from './phase2/routes/index';
 import { createCarpoolRouter } from './phase2/routes/carpoolPosts.routes';
+import { liveEngageRouter } from './phase2/routes/liveEngage.routes';
 import marketplaceRouter from './phase2/routes/marketplace';
 import type {
   MarketplaceListing,
@@ -2855,6 +2856,9 @@ async function resolvePrismaUser(rawIdentifier: string) {
     create: { id, email, name, points: 340, badges: ['New Student', 'Campus Helper'] },
   });
 }
+
+// Live CSULB Engage events & organizations (before the other /api/v1/events routes)
+app.use(liveEngageRouter);
 
 // GET all CampusEvents + StudentOrganizations from NeonDB
 app.get(['/api/v1/events', '/api/events'], async (_req, res) => {
