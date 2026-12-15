@@ -1,19 +1,24 @@
+// src/phase2/events/liveEventsService.ts
+// Live CSULB Engage (BeachSync) events and organizations for the Events & Clubs tab.
+// The data comes through the server (/api/v1/events/live and /api/v1/events/organizations),
+// because Engage blocks direct requests from the browser.
 export const CSULB_ENGAGE_EVENTS_URL = 'https://csulb.campuslabs.com/engage/events';
 export const CSULB_ENGAGE_ORGS_URL = 'https://csulb.campuslabs.com/engage/organizations';
-
-const ENGAGE_EVENTS_API =
-  'https://csulb.campuslabs.com/engage/api/discovery/event/search?orderByField=endsOn&orderByDirection=ascending&status=Approved&take=12';
-
-const ENGAGE_ORGS_API =
-  'https://csulb.campuslabs.com/engage/api/discovery/organization/search?orderBy%5B0%5D=UpperName%20asc&status=Active&take=12';
 
 export interface CSULBEvent {
   id: string;
   title: string;
   date: string;
+  startsOn?: string | null;
+  endsOn?: string | null;
   location: string;
   organization?: string;
+  description?: string;
+  categories?: string[];
+  imageUrl?: string | null;
   link: string;
+  /** True for the placeholder cards shown when Engage can't be reached. */
+  isFallback?: boolean;
 }
 
 export interface CSULBOrganization {
@@ -21,7 +26,9 @@ export interface CSULBOrganization {
   name: string;
   category: string;
   summary: string;
+  imageUrl?: string | null;
   link: string;
+  isFallback?: boolean;
 }
 
 const FALLBACK_EVENTS: CSULBEvent[] = [
@@ -32,6 +39,7 @@ const FALLBACK_EVENTS: CSULBEvent[] = [
     location: 'University Student Union / CSULB Campus',
     organization: 'CSULB Events & Orgs',
     link: CSULB_ENGAGE_EVENTS_URL,
+    isFallback: true,
   },
   {
     id: 'engage-evt-2',
@@ -40,6 +48,7 @@ const FALLBACK_EVENTS: CSULBEvent[] = [
     location: 'Speaker’s Platform / Central Quad',
     organization: 'Student Life & Development',
     link: CSULB_ENGAGE_EVENTS_URL,
+    isFallback: true,
   },
 ];
 
@@ -50,102 +59,30 @@ const FALLBACK_ORGS: CSULBOrganization[] = [
     category: 'BeachSync Directory',
     summary: 'Explore academic, cultural, service, and special-interest clubs on CampusLabs Engage.',
     link: CSULB_ENGAGE_ORGS_URL,
+    isFallback: true,
   },
 ];
 
+async function fetchArray<T>(url: string): Promise<T[] | null> {
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? (data as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export class LiveEventsService {
+  /** Upcoming CSULB events (empty array = Engage has no upcoming events). */
   public async fetchLiveEvents(): Promise<CSULBEvent[]> {
-    // 1. Try backend proxy route if configured
-    try {
-      const backendRes = await fetch('/api/v1/events/live');
-      if (backendRes.ok) {
-        const data = await backendRes.json();
-        if (Array.isArray(data) && data.length > 0) return data;
-      }
-    } catch {
-      // Fall through to CampusLabs Engage API
-    }
-
-    // 2. Try CampusLabs Engage Discovery API
-    try {
-      const res = await fetch(ENGAGE_EVENTS_API, {
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) throw new Error(`Engage events HTTP ${res.status}`);
-
-      const data = await res.json();
-      const items = Array.isArray(data?.value) ? data.value : [];
-
-      if (items.length > 0) {
-        return items.map((item: any, index: number) => ({
-          id: String(item.id || `csulb-event-${index}`),
-          title: item.name || 'CSULB Campus Event',
-          date: item.startsOn
-            ? new Date(item.startsOn).toLocaleString([], {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-                hour: 'numeric',
-                minute: '2-digit',
-              })
-            : 'TBD',
-          location: item.location || 'CSULB Campus',
-          organization: item.organizationName || 'CSULB Student Organization',
-          link: item.id
-            ? `https://csulb.campuslabs.com/engage/event/${item.id}`
-            : CSULB_ENGAGE_EVENTS_URL,
-        }));
-      }
-    } catch (error) {
-      console.warn('Direct Engage events fetch blocked or unavailable, using directory links:', error);
-    }
-
-    return FALLBACK_EVENTS;
+    const events = await fetchArray<CSULBEvent>('/api/v1/events/live');
+    return events ?? FALLBACK_EVENTS;
   }
 
   public async fetchLiveOrganizations(): Promise<CSULBOrganization[]> {
-    // 1. Try backend proxy route if configured
-    try {
-      const backendRes = await fetch('/api/v1/events/organizations');
-      if (backendRes.ok) {
-        const data = await backendRes.json();
-        if (Array.isArray(data) && data.length > 0) return data;
-      }
-    } catch {
-      // Fall through to CampusLabs Engage API
-    }
-
-    // 2. Try CampusLabs Engage Discovery API
-    try {
-      const res = await fetch(ENGAGE_ORGS_API, {
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) throw new Error(`Engage organizations HTTP ${res.status}`);
-
-      const data = await res.json();
-      const items = Array.isArray(data?.value) ? data.value : [];
-
-      if (items.length > 0) {
-        return items.map((org: any, index: number) => ({
-          id: String(org.id || `csulb-org-${index}`),
-          name: org.name || 'CSULB Student Organization',
-          category:
-            Array.isArray(org.categoryNames) && org.categoryNames.length > 0
-              ? org.categoryNames[0]
-              : 'Student Organization',
-          summary:
-            org.summary ||
-            (org.description ? String(org.description).replace(/<[^>]+>/g, '').slice(0, 120) : '') ||
-            'Official CSULB student organization on BeachSync.',
-          link: org.websiteKey
-            ? `https://csulb.campuslabs.com/engage/organization/${org.websiteKey}`
-            : CSULB_ENGAGE_ORGS_URL,
-        }));
-      }
-    } catch (error) {
-      console.warn('Direct Engage organizations fetch blocked or unavailable, using directory links:', error);
-    }
-
-    return FALLBACK_ORGS;
+    const orgs = await fetchArray<CSULBOrganization>('/api/v1/events/organizations');
+    return orgs && orgs.length > 0 ? orgs : FALLBACK_ORGS;
   }
 }

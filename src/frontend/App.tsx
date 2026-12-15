@@ -598,6 +598,10 @@ function CampusEventsAndClubsView({
   const [liveEvents, setLiveEvents] = useState<CSULBEvent[]>([]);
   const [liveOrgs, setLiveOrgs] = useState<CSULBOrganization[]>([]);
   const [loadingLive, setLoadingLive] = useState(true);
+  // Live CSULB Engage events: search box and how many cards are shown.
+  const [liveSearch, setLiveSearch] = useState('');
+  const [liveEventsShown, setLiveEventsShown] = useState(9);
+  const [liveOrgsShown, setLiveOrgsShown] = useState(9);
   const [joinedClubIds, setJoinedClubIds] = useState<Set<string>>(new Set());
 
   // Quick-create Event state
@@ -1101,109 +1105,143 @@ function CampusEventsAndClubsView({
         })}
       </div>
 
-      {/* Live CSULB Engage Events */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
-        <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', margin: 0 }}>
-          📡 Live CSULB Engage Events
-        </h3>
-        <a
-          href={CSULB_ENGAGE_EVENTS_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ fontSize: '13px', fontWeight: '800', color: '#002B49', textDecoration: 'underline' }}
-        >
-          View All on BeachSync Events ↗
-        </a>
-      </div>
-
-      {loadingLive ? (
-        <p style={{ color: '#6B7280', fontSize: '14px', marginBottom: '32px' }}>Loading live CSULB Engage events...</p>
-      ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px', marginBottom: '32px' }}>
-          {liveEvents.slice(0, 6).map((item) => (
-            <div key={item.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', padding: '20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-              <div>
-                {item.organization && (
-                  <span style={{ fontSize: '11px', fontWeight: '700', color: '#002B49', background: '#FEF3C7', padding: '3px 8px', borderRadius: '0.5rem' }}>
-                    {item.organization}
-                  </span>
-                )}
-                <h4 style={{ margin: '10px 0 6px 0', fontSize: '15px', fontWeight: '800', color: '#111827' }}>{item.title}</h4>
-                <p style={{ fontSize: '12px', color: '#4B5563', margin: '4px 0' }}>📅 {item.date}</p>
-                <p style={{ fontSize: '12px', color: '#4B5563', margin: '4px 0' }}>📍 {item.location}</p>
-              </div>
-              <a
-                href={item.link}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  marginTop: '16px',
-                  display: 'block',
-                  textAlign: 'center',
-                  background: '#002B49',
-                  color: '#FFC72C',
-                  textDecoration: 'none',
-                  padding: '8px',
-                  borderRadius: '0.75rem',
-                  fontWeight: '800',
-                  fontSize: '12px',
-                }}
-              >
-                🔗 View Event on Engage
+      {/* Live CSULB Engage Events: every upcoming event, details shown on the card */}
+      {(() => {
+        const usingFallback = liveEvents.length > 0 && liveEvents.every((ev) => ev.isFallback);
+        const q = liveSearch.trim().toLowerCase();
+        const filtered = liveEvents.filter((ev) =>
+          !q ||
+          [ev.title, ev.organization, ev.location, ev.description, ...(ev.categories ?? [])]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(q))
+        );
+        return (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+              <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', margin: 0 }}>
+                📡 Live CSULB Engage Events
+              </h3>
+              <a href={CSULB_ENGAGE_EVENTS_URL} target="_blank" rel="noopener noreferrer" style={{ fontSize: '13px', fontWeight: '800', color: '#002B49', textDecoration: 'underline' }}>
+                Open BeachSync Events ↗
               </a>
             </div>
-          ))}
-        </div>
-      )}
+
+            {!loadingLive && !usingFallback && (
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '14px' }}>
+                <input
+                  type="search"
+                  value={liveSearch}
+                  onChange={(e) => {
+                    setLiveSearch(e.target.value);
+                    setLiveEventsShown(9);
+                  }}
+                  placeholder="Search events, clubs or places…"
+                  aria-label="Search live CSULB events"
+                  style={{ flex: '1 1 240px', padding: '9px 12px', borderRadius: '0.6rem', border: '1px solid #D1D5DB', fontSize: '14px' }}
+                />
+                <span style={{ fontSize: '12px', color: '#059669', fontWeight: 700 }}>
+                  ● Live from CSULB Engage • {liveEvents.length} upcoming event{liveEvents.length === 1 ? '' : 's'}
+                </span>
+              </div>
+            )}
+
+            {usingFallback && !loadingLive && (
+              <p role="status" style={{ fontSize: '13px', color: '#92400E', background: '#FEF3C7', borderRadius: '0.6rem', padding: '8px 12px', fontWeight: 700, marginBottom: '14px' }}>
+                Couldn't reach CSULB Engage right now, so live events can't be shown. Make sure the server is running, then refresh.
+              </p>
+            )}
+
+            {loadingLive ? (
+              <p style={{ color: '#6B7280', fontSize: '14px', marginBottom: '32px' }}>Loading live CSULB Engage events...</p>
+            ) : !usingFallback && liveEvents.length === 0 ? (
+              <p style={{ color: '#6B7280', fontSize: '14px', marginBottom: '32px' }}>No upcoming events are posted on CSULB Engage right now.</p>
+            ) : !usingFallback && filtered.length === 0 ? (
+              <p style={{ color: '#6B7280', fontSize: '14px', marginBottom: '32px' }}>No live events match "{liveSearch.trim()}".</p>
+            ) : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '20px', marginBottom: '14px' }}>
+                  {filtered.slice(0, liveEventsShown).map((item) => (
+                    <article key={item.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+                      {item.imageUrl && (
+                        <img src={item.imageUrl} alt="" loading="lazy" style={{ width: '100%', height: '140px', objectFit: 'cover', background: '#F3F4F6' }} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+                      )}
+                      <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+                        {item.organization && (
+                          <span style={{ alignSelf: 'flex-start', fontSize: '11px', fontWeight: '700', color: '#002B49', background: '#FEF3C7', padding: '3px 8px', borderRadius: '0.5rem' }}>
+                            {item.organization}
+                          </span>
+                        )}
+                        <h4 style={{ margin: '4px 0 2px 0', fontSize: '15px', fontWeight: '800', color: '#111827' }}>{item.title}</h4>
+                        <p style={{ fontSize: '13px', color: '#111827', margin: 0, fontWeight: 700 }}>📅 {item.date}</p>
+                        <p style={{ fontSize: '13px', color: '#4B5563', margin: 0 }}>📍 {item.location}</p>
+                        {item.description && (
+                          <p style={{ fontSize: '13px', color: '#374151', margin: '4px 0 0 0', lineHeight: 1.45 }}>{item.description}</p>
+                        )}
+                        {item.categories && item.categories.length > 0 && (
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                            {item.categories.map((c) => (
+                              <span key={c} style={{ fontSize: '11px', fontWeight: 700, color: '#0369A1', background: '#E0F2FE', padding: '2px 8px', borderRadius: '999px' }}>{c}</span>
+                            ))}
+                          </div>
+                        )}
+                        <a href={item.link} target="_blank" rel="noopener noreferrer" style={{ marginTop: 'auto', paddingTop: '8px', fontSize: '12px', fontWeight: 800, color: '#002B49' }}>
+                          {item.isFallback ? '🔗 View events on Engage ↗' : 'RSVP on Engage ↗'}
+                        </a>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+                {filtered.length > liveEventsShown && (
+                  <button type="button" onClick={() => setLiveEventsShown((n) => n + 9)} style={{ display: 'block', margin: '0 auto 32px', background: '#002B49', color: '#FFC72C', border: 'none', padding: '10px 18px', borderRadius: '0.75rem', fontWeight: 800, fontSize: '13px', cursor: 'pointer' }}>
+                    Show more events ({filtered.length - liveEventsShown} more)
+                  </button>
+                )}
+                {filtered.length <= liveEventsShown && <div style={{ marginBottom: '18px' }} />}
+              </>
+            )}
+          </>
+        );
+      })()}
 
       {/* Live CSULB Engage Organizations */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
         <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', margin: 0 }}>
           🏛️ CSULB Student Organizations (Engage)
         </h3>
-        <a
-          href={CSULB_ENGAGE_ORGS_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ fontSize: '13px', fontWeight: '800', color: '#002B49', textDecoration: 'underline' }}
-        >
+        <a href={CSULB_ENGAGE_ORGS_URL} target="_blank" rel="noopener noreferrer" style={{ fontSize: '13px', fontWeight: '800', color: '#002B49', textDecoration: 'underline' }}>
           Explore All Organizations ↗
         </a>
       </div>
 
       {!loadingLive && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px', marginBottom: '32px' }}>
-          {liveOrgs.slice(0, 6).map((org) => (
-            <div key={org.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', padding: '20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-              <div>
-                <span style={{ fontSize: '11px', fontWeight: '700', color: '#0369A1', background: '#E0F2FE', padding: '3px 8px', borderRadius: '0.5rem' }}>
-                  {org.category}
-                </span>
-                <h4 style={{ margin: '10px 0 6px 0', fontSize: '15px', fontWeight: '800', color: '#111827' }}>{org.name}</h4>
-                <p style={{ fontSize: '12px', color: '#4B5563', margin: '4px 0', lineHeight: '1.4' }}>{org.summary}</p>
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px', marginBottom: '14px' }}>
+            {liveOrgs.slice(0, liveOrgsShown).map((org) => (
+              <div key={org.id} style={{ background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '1rem', padding: '18px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  {org.imageUrl && (
+                    <img src={org.imageUrl} alt="" loading="lazy" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', background: '#F3F4F6', flexShrink: 0 }} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+                  )}
+                  <span style={{ fontSize: '11px', fontWeight: '700', color: '#0369A1', background: '#E0F2FE', padding: '3px 8px', borderRadius: '0.5rem' }}>
+                    {org.category}
+                  </span>
+                </div>
+                <h4 style={{ margin: '4px 0 2px 0', fontSize: '15px', fontWeight: '800', color: '#111827' }}>{org.name}</h4>
+                <p style={{ fontSize: '12px', color: '#4B5563', margin: 0, lineHeight: '1.45' }}>{org.summary}</p>
+                <a href={org.link} target="_blank" rel="noopener noreferrer" style={{ marginTop: 'auto', paddingTop: '8px', fontSize: '12px', fontWeight: 800, color: '#002B49' }}>
+                  Organization page ↗
+                </a>
               </div>
-              <a
-                href={org.link}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  marginTop: '16px',
-                  display: 'block',
-                  textAlign: 'center',
-                  background: '#FFC72C',
-                  color: '#002B49',
-                  textDecoration: 'none',
-                  padding: '8px',
-                  borderRadius: '0.75rem',
-                  fontWeight: '800',
-                  fontSize: '12px',
-                }}
-              >
-                🌐 View Organization
-              </a>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+          {liveOrgs.length > liveOrgsShown ? (
+            <button type="button" onClick={() => setLiveOrgsShown((n) => n + 9)} style={{ display: 'block', margin: '0 auto 32px', background: '#FFC72C', color: '#002B49', border: 'none', padding: '10px 18px', borderRadius: '0.75rem', fontWeight: 800, fontSize: '13px', cursor: 'pointer' }}>
+              Show more organizations ({liveOrgs.length - liveOrgsShown} more)
+            </button>
+          ) : (
+            <div style={{ marginBottom: '18px' }} />
+          )}
+        </>
       )}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
