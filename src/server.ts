@@ -46,6 +46,7 @@ import { checkPasswordStrength, checkUsername } from './phase1/auth/passwordPoli
 import routes from './phase2/routes/index';
 import { createCarpoolRouter } from './phase2/routes/carpoolPosts.routes';
 import { liveEngageRouter } from './phase2/routes/liveEngage.routes';
+import { createCampusAlertsRouter, startEngageEventNotifier } from './phase2/routes/campusAlerts.routes';
 import marketplaceRouter from './phase2/routes/marketplace';
 import type {
   MarketplaceListing,
@@ -2859,6 +2860,8 @@ async function resolvePrismaUser(rawIdentifier: string) {
 
 // Live CSULB Engage events & organizations (before the other /api/v1/events routes)
 app.use(liveEngageRouter);
+// UC #9 food alert posting, UC #10 verified study spot check-ins, Web Push subscriptions
+app.use(createCampusAlertsRouter({ pool, io, getUserEmail: getRequiredUserEmail }));
 
 // GET all CampusEvents + StudentOrganizations from NeonDB
 app.get(['/api/v1/events', '/api/events'], async (_req, res) => {
@@ -3786,59 +3789,7 @@ app.get('/api/v1/parking/telemetry', (_req, res) => {
 
 
 
-app.get('/api/v1/food-alerts', async (req, res) => {
-  try {
-    const zoneId = String(req.query?.zoneId || 'library').trim();
-    const { rows } = await pool.query(
-      `
-      SELECT
-        id,
-        name,
-        type,
-        zone_id AS "zoneId",
-        location_label AS "locationLabel",
-        distance_meters AS "distanceMeters",
-        expires_at AS "expiresAt",
-        description,
-        perks_or_hours AS "perksOrHours"
-      FROM food_alerts
-      WHERE is_active = TRUE AND zone_id = $1
-      ORDER BY distance_meters ASC
-      `,
-      [zoneId]
-    );
 
-    return res.json({ items: rows });
-  } catch (err) {
-    console.error('Fetch Food Alerts DB Error:', err);
-    return res.status(500).json({ error: 'Failed to load food alerts from NeonDB.' });
-  }
-});
-
-app.get('/api/v1/study-spots/crowdedness', async (_req, res) => {
-  try {
-    const { rows } = await pool.query(
-      `
-      SELECT
-        id,
-        name,
-        zone_id AS "zoneId",
-        floor_or_area AS "floorOrArea",
-        occupancy_percent AS "occupancyPercent",
-        crowd_level AS "crowdLevel",
-        last_updated AS "lastUpdated",
-        notes
-      FROM study_spots
-      ORDER BY name ASC
-      `
-    );
-
-    return res.json({ spots: rows });
-  } catch (err) {
-    console.error('Fetch Study Spots DB Error:', err);
-    return res.status(500).json({ error: 'Failed to load study spots from NeonDB.' });
-  }
-});
 io.on('connection', (socket: Socket) => {
   const connectedUser = socket.data.user || {};
   console.log(
@@ -3977,6 +3928,7 @@ io.on('connection', (socket: Socket) => {
 initializeDatabase().then(() => {
   server.listen(PORT, () => {
     console.log(`🚀 Combined Phase 1 & Phase 2 server running on http://localhost:${PORT}`);
+    startEngageEventNotifier(pool); // push alerts for newly posted CSULB events
   });
 });
 

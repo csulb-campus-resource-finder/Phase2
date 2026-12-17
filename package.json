@@ -42,7 +42,8 @@
     "socket.io-client": "^4.8.4",
     "speakeasy": "^2.0.0",
     "tesseract.js": "^7.0.0",
-    "twilio": "^6.2.0"
+    "twilio": "^6.2.0",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -60,6 +61,7 @@
     "@types/react-dom": "^18.3.3",
     "@types/speakeasy": "^2.0.10",
     "@types/supertest": "^7.2.1",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^6.1.2",
     "concurrently": "^10.0.7",
     "jest": "^30.5.2",
