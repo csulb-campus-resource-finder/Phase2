@@ -2047,9 +2047,59 @@ function ScheduleUploadForm({ onUploadSuccess }: { onUploadSuccess: () => void }
 }
 
 // Defines and exports the primary root application component.
+// Sign-in lasts for one browser-tab session: a refresh keeps you signed in, but opening
+// the app fresh (a new tab, or after closing the browser) always starts at the login page.
+const SESSION_FLAG_KEY = 'crf_signed_in_this_session';
+
+function markSignedInThisSession() {
+  try {
+    sessionStorage.setItem(SESSION_FLAG_KEY, '1');
+  } catch {
+    // storage blocked: the user just signs in again next time
+  }
+}
+
+function clearSignedInThisSession() {
+  try {
+    sessionStorage.removeItem(SESSION_FLAG_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** True when the JWT's "exp" time has passed (tokens last 7 days). */
+function isTokenExpired(jwtToken: string): boolean {
+  try {
+    const part = jwtToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(part.padEnd(part.length + ((4 - (part.length % 4)) % 4), '=')));
+    return typeof payload?.exp === 'number' && payload.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The saved sign-in, but only if it was made in this tab session and hasn't expired.
+ * Offline, a fresh open also reuses it: signing in needs the network, and the offline
+ * features (saved schedule, emergency contacts) would otherwise be unreachable.
+ */
+function readSavedSignIn(): { token: string; user: any } | null {
+  try {
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (sessionStorage.getItem(SESSION_FLAG_KEY) !== '1' && !offline) return null;
+    const savedToken = localStorage.getItem('sso_token');
+    const savedUser = localStorage.getItem('sso_user');
+    if (!savedToken || !savedUser || isTokenExpired(savedToken)) return null;
+    return { token: savedToken, user: JSON.parse(savedUser) };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<any>(null);
+  // Start signed in only when this tab already signed in (so a refresh doesn't flash the login page).
+  const [token, setToken] = useState<string | null>(() => readSavedSignIn()?.token ?? null);
+  const [user, setUser] = useState<any>(() => readSavedSignIn()?.user ?? null);
 
   // MFA state hooks - Start with LoginPortal by setting requiresMfaChoice to false initially
   const [requiresMfaChoice, setRequiresMfaChoice] = useState(false);
@@ -2130,14 +2180,17 @@ export default function App() {
     Record<string, CarpoolMatchRequest[]>
   >({});
 
-  // Restore the saved sign-in on page load, so a refresh or Back keeps you logged in.
+  // Restore the sign-in after a refresh in the same tab. A fresh open of the app
+  // (new tab or browser restart) has no session flag, so it starts at the login page.
   useEffect(() => {
-    const savedToken = localStorage.getItem('sso_token');
-    const savedUser = localStorage.getItem('sso_user');
-    if (!savedToken || !savedUser) return;
+    const saved = readSavedSignIn();
+    if (!saved) {
+      clearSignedInThisSession();
+      return;
+    }
     try {
-      const parsed = JSON.parse(savedUser);
-      setToken(savedToken);
+      const parsed = saved.user;
+      setToken(saved.token);
       setUser(parsed);
       if (parsed?.email && parsed?.role) {
         setCurrentUserAccount({
@@ -2377,6 +2430,7 @@ export default function App() {
     const tokenValue = payload?.token || payload?.accessToken;
     if (tokenValue) {
       localStorage.setItem('sso_token', tokenValue);
+      markSignedInThisSession();
       setToken(tokenValue);
     }
 
@@ -2487,6 +2541,25 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    clearSignedInThisSession();
+    // Remove this account's saved API answers (schedule, profile...) from the offline cache,
+    // so the next person on this computer can't read them offline. The app shell stays cached.
+    if (typeof caches !== 'undefined') {
+      caches
+        .keys()
+        .then((names) =>
+          Promise.all(
+            names.map(async (name) => {
+              const cache = await caches.open(name);
+              const requests = await cache.keys();
+              await Promise.all(
+                requests.filter((r) => new URL(r.url).pathname.startsWith('/api/')).map((r) => cache.delete(r))
+              );
+            })
+          )
+        )
+        .catch(() => {});
+    }
     localStorage.removeItem('token');
     localStorage.removeItem('sso_token');
     localStorage.removeItem('sso_user');
@@ -2982,6 +3055,7 @@ export default function App() {
         token={token}
         onSetupSuccess={(newToken) => {
           localStorage.setItem('sso_token', newToken);
+          markSignedInThisSession();
           setToken(newToken);
           setRequiresMFASetup(false);
         }}

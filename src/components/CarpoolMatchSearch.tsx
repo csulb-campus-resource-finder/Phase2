@@ -2,8 +2,9 @@
 // UC #11 steps 2–6: the student enters travel location, destination, date and time,
 // sees compatible students, picks one and sends a ride request.
 import React, { useState } from 'react';
-import { carpoolApi, type CarpoolPost } from '../phase2/services/carpool.service';
+import { carpoolApi, type CarpoolPost, type CarpoolRequestStatus } from '../phase2/services/carpool.service';
 import { CarpoolProfileCard } from './CarpoolProfileCard';
+import { C, FONT, fieldInput, fieldLabel, formatRideTime, panel, primaryButton, sectionTitle, segmented, segmentedTrack } from './carpoolUi';
 
 type SearchRole = 'RIDER' | 'DRIVER' | 'BOTH';
 
@@ -17,6 +18,8 @@ interface CarpoolMatchSearchProps {
   onSelectMatch?: (match: CarpoolPost) => void;
   onRequestMatch?: (match: CarpoolPost) => void;
   requestingPostId?: string | null;
+  /** Status of requests the student already sent, by post id. */
+  myRequestStatusByPost?: Record<string, CarpoolRequestStatus>;
 }
 
 function todayLocalISO(): string {
@@ -25,16 +28,11 @@ function todayLocalISO(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-const fieldStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '8px 10px',
-  borderRadius: '0.5rem',
-  border: '1px solid #D1D5DB',
-  boxSizing: 'border-box',
-  marginTop: '4px',
-};
-
-const labelStyle: React.CSSProperties = { fontSize: '12px', fontWeight: 700, color: '#002B49' };
+const ROLE_OPTIONS: { value: SearchRole; label: string }[] = [
+  { value: 'RIDER', label: 'I need a ride' },
+  { value: 'DRIVER', label: "I'm driving" },
+  { value: 'BOTH', label: 'Either' },
+];
 
 export const CarpoolMatchSearch: React.FC<CarpoolMatchSearchProps> = ({
   apiBaseUrl,
@@ -45,6 +43,7 @@ export const CarpoolMatchSearch: React.FC<CarpoolMatchSearchProps> = ({
   onSelectMatch,
   onRequestMatch,
   requestingPostId = null,
+  myRequestStatusByPost = {},
 }) => {
   const [role, setRole] = useState<SearchRole>(initialRole);
   const [originArea, setOriginArea] = useState<string>(initialOrigin);
@@ -62,13 +61,13 @@ export const CarpoolMatchSearch: React.FC<CarpoolMatchSearchProps> = ({
 
     // Ext. 2a: ask for anything missing before searching.
     const missing = [
-      !originArea.trim() && 'travel location',
+      !originArea.trim() && 'where you are leaving from',
       !destination.trim() && 'destination',
       !departureDate && 'date',
       !departureTime && 'time',
     ].filter(Boolean);
     if (missing.length > 0) {
-      setErrorMessage(`Please complete: ${missing.join(', ')}.`);
+      setErrorMessage(`Please add ${missing.join(', ')}.`);
       return;
     }
 
@@ -81,7 +80,7 @@ export const CarpoolMatchSearch: React.FC<CarpoolMatchSearchProps> = ({
       );
       setMatches(results);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unexpected error searching matches.');
+      setErrorMessage(err instanceof Error ? err.message : 'Something went wrong while searching. Try again.');
       setMatches([]);
     } finally {
       setIsLoading(false);
@@ -89,81 +88,83 @@ export const CarpoolMatchSearch: React.FC<CarpoolMatchSearchProps> = ({
   };
 
   return (
-    <section className="carpool-match-search" style={{ border: '1px solid #E5E7EB', borderRadius: '1rem', padding: '18px', background: '#FFFFFF' }}>
-      <h3 style={{ margin: '0 0 12px', fontSize: '18px', fontWeight: 800, color: '#111827' }}>🔎 Find Carpool Matches</h3>
+    <section style={{ ...panel, fontFamily: FONT }} aria-labelledby="carpool-search-title">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap', marginBottom: '18px' }}>
+        <div>
+          <h3 id="carpool-search-title" style={sectionTitle}>Find a match</h3>
+          <p style={{ margin: '4px 0 0', fontSize: '13px', color: C.muted }}>
+            We show students on a similar route within 45 minutes of your time.
+          </p>
+        </div>
+        <div style={{ ...segmentedTrack, minWidth: '300px' }} role="radiogroup" aria-label="I am">
+          {ROLE_OPTIONS.map((o) => (
+            <button key={o.value} type="button" role="radio" aria-checked={role === o.value} onClick={() => setRole(o.value)} style={segmented(role === o.value)}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <form
         onSubmit={handleSearch}
-        className="carpool-match-form"
-        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px', alignItems: 'end' }}
+        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '14px', alignItems: 'end' }}
       >
-        <label style={labelStyle}>
-          I am a
-          <select value={role} onChange={(e) => setRole(e.target.value as SearchRole)} style={fieldStyle}>
-            <option value="RIDER">Rider (looking for drivers)</option>
-            <option value="DRIVER">Driver (looking for riders)</option>
-            <option value="BOTH">Either</option>
-          </select>
+        <label style={fieldLabel}>
+          Leaving from
+          <input type="text" placeholder="City or ZIP, e.g. Torrance" value={originArea} onChange={(e) => setOriginArea(e.target.value)} style={fieldInput} />
         </label>
-        <label style={labelStyle}>
-          Travel location
-          <input type="text" placeholder="e.g., Torrance or 90501" value={originArea} onChange={(e) => setOriginArea(e.target.value)} style={fieldStyle} />
+        <label style={fieldLabel}>
+          Going to
+          <input type="text" placeholder="e.g. CSULB ECS" value={destination} onChange={(e) => setDestination(e.target.value)} style={fieldInput} />
         </label>
-        <label style={labelStyle}>
-          Destination
-          <input type="text" placeholder="e.g., CSULB ECS" value={destination} onChange={(e) => setDestination(e.target.value)} style={fieldStyle} />
-        </label>
-        <label style={labelStyle}>
+        <label style={fieldLabel}>
           Date
-          <input type="date" value={departureDate} onChange={(e) => setDepartureDate(e.target.value)} style={fieldStyle} />
+          <input type="date" value={departureDate} onChange={(e) => setDepartureDate(e.target.value)} style={fieldInput} />
         </label>
-        <label style={labelStyle}>
+        <label style={fieldLabel}>
           Time
-          <input type="time" value={departureTime} onChange={(e) => setDepartureTime(e.target.value)} style={fieldStyle} />
+          <input type="time" value={departureTime} onChange={(e) => setDepartureTime(e.target.value)} style={fieldInput} />
         </label>
-        <button
-          type="submit"
-          disabled={isLoading}
-          style={{ padding: '9px 14px', borderRadius: '0.5rem', border: 'none', background: '#002B49', color: '#FFC72C', fontWeight: 800, cursor: 'pointer' }}
-        >
-          {isLoading ? 'Searching...' : 'Search Matches'}
+        <button type="submit" disabled={isLoading} style={primaryButton(isLoading)}>
+          {isLoading ? 'Searching…' : 'Search'}
         </button>
       </form>
 
       {errorMessage && (
-        <p role="alert" style={{ color: '#DC2626', fontWeight: 700, fontSize: '13px', marginTop: '10px' }}>{errorMessage}</p>
+        <p role="alert" style={{ margin: '14px 0 0', fontSize: '13px', fontWeight: 600, color: C.red }}>
+          {errorMessage}
+        </p>
       )}
 
       {/* Ext. 3a */}
       {!isLoading && hasSearched && !errorMessage && matches.length === 0 && (
-        <p role="status" style={{ fontSize: '13px', color: '#6B7280', marginTop: '10px' }}>
-          No compatible carpool matches for that route within 45 minutes of {departureTime}. Try a nearby time, or create a
-          carpool post so other students can find you.
-        </p>
+        <div role="status" style={{ marginTop: '16px', padding: '14px 16px', borderRadius: '10px', background: C.canvas, fontSize: '13px', color: C.text, lineHeight: 1.5 }}>
+          <strong style={{ color: C.ink }}>No matches yet.</strong> Nobody is on that route within 45 minutes of {formatRideTime(departureTime)}. Try a
+          different time, or post your ride so other students can find you.
+        </div>
       )}
 
       {matches.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px', marginTop: '14px' }}>
-          {matches.map((match) => (
-            <div key={match.id} style={{ border: '1px solid #E5E7EB', borderRadius: '0.8rem', padding: '10px', background: '#F9FAFB' }}>
+        <div style={{ marginTop: '20px' }}>
+          <p style={{ margin: '0 0 12px', fontSize: '13px', fontWeight: 600, color: C.text }}>
+            {matches.length} match{matches.length === 1 ? '' : 'es'} found
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '14px' }}>
+            {matches.map((match) => (
               <CarpoolProfileCard
+                key={match.id}
                 post={match}
                 onRequestMatch={onRequestMatch}
                 isRequesting={requestingPostId === match.id}
+                onViewDetails={onSelectMatch}
+                myRequestStatus={myRequestStatusByPost[match.id] ?? null}
               />
-              {onSelectMatch && (
-                <button
-                  type="button"
-                  onClick={() => onSelectMatch(match)}
-                  style={{ marginTop: '6px', background: 'none', border: 'none', color: '#0369A1', fontWeight: 700, fontSize: '12px', cursor: 'pointer', textDecoration: 'underline' }}
-                >
-                  View details
-                </button>
-              )}
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
     </section>
   );
 };
+
+export default CarpoolMatchSearch;

@@ -12,17 +12,17 @@ export interface CampusBuilding {
 }
 
 export const CAMPUS_BUILDINGS: CampusBuilding[] = [
-  { id: 'lib', name: 'University Library', lat: 33.7776, lng: -118.1146, aliases: ['LIB', 'LIBRARY', 'UNIVERSITY LIBRARY'] },
-  { id: 'usu', name: 'University Student Union (USU)', lat: 33.7806, lng: -118.1137, aliases: ['USU', 'STUDENT UNION'] },
-  { id: 'ecs', name: 'Engineering & Computer Science (ECS)', lat: 33.7826, lng: -118.1121, aliases: ['ECS', 'EN2', 'EN3', 'ENGINEERING'] },
-  { id: 'vec', name: 'Vivian Engineering Center (VEC)', lat: 33.7824, lng: -118.1112, aliases: ['VEC'] },
-  { id: 'horn', name: 'Horn Center', lat: 33.7796, lng: -118.1157, aliases: ['HC', 'HORN', 'HORN CENTER', 'UHC'] },
-  { id: 'brotman', name: 'Brotman Hall', lat: 33.7817, lng: -118.1162, aliases: ['BH', 'BROTMAN'] },
-  { id: 'peterson', name: 'Peterson Hall 1 (PH1)', lat: 33.7792, lng: -118.1152, aliases: ['PH1', 'PH2', 'PETERSON'] },
-  { id: 'hsci', name: 'Hall of Science (HSCI)', lat: 33.7811, lng: -118.1135, aliases: ['HSCI', 'HALL OF SCIENCE'] },
-  { id: 'cob', name: 'College of Business (COB)', lat: 33.7823, lng: -118.1166, aliases: ['COB', 'BUSINESS'] },
-  { id: 'srwc', name: 'Student Recreation & Wellness Center', lat: 33.7839, lng: -118.1107, aliases: ['SRWC', 'REC CENTER'] },
-  { id: 'pyramid', name: 'Walter Pyramid', lat: 33.7874, lng: -118.1144, aliases: ['PYR', 'PYRAMID'] },
+  { id: 'lib', name: 'University Library', lat: 33.7771, lng: -118.1148, aliases: ['LIB', 'LIBRARY', 'UNIVERSITY LIBRARY'] },
+  { id: 'usu', name: 'University Student Union (USU)', lat: 33.7813, lng: -118.1135, aliases: ['USU', 'STUDENT UNION'] },
+  { id: 'ecs', name: 'Engineering & Computer Science (ECS)', lat: 33.7835, lng: -118.1103, aliases: ['ECS', 'EN2', 'EN3', 'ENGINEERING'] },
+  { id: 'vec', name: 'Vivian Engineering Center (VEC)', lat: 33.7828, lng: -118.1104, aliases: ['VEC'] },
+  { id: 'horn', name: 'Horn Center', lat: 33.7833, lng: -118.1141, aliases: ['HC', 'HORN', 'HORN CENTER', 'UHC'] },
+  { id: 'brotman', name: 'Brotman Hall', lat: 33.7827, lng: -118.115, aliases: ['BH', 'BROTMAN'] },
+  { id: 'peterson', name: 'Peterson Hall 1 (PH1)', lat: 33.7789, lng: -118.1125, aliases: ['PH1', 'PH2', 'PETERSON'] },
+  { id: 'hsci', name: 'Hall of Science (HSCI)', lat: 33.7798, lng: -118.1125, aliases: ['HSCI', 'HALL OF SCIENCE'] },
+  { id: 'cob', name: 'College of Business (COB)', lat: 33.7841, lng: -118.1161, aliases: ['COB', 'BUSINESS'] },
+  { id: 'srwc', name: 'Student Recreation & Wellness Center', lat: 33.7852, lng: -118.1091, aliases: ['SRWC', 'REC CENTER'] },
+  { id: 'pyramid', name: 'Walter Pyramid', lat: 33.7873, lng: -118.1144, aliases: ['PYR', 'PYRAMID'] },
 ];
 
 export function getBuilding(id: string): CampusBuilding | undefined {
@@ -81,13 +81,14 @@ export interface ParkingLotInfo {
   peakFill: number; // share of the lot that fills at the busiest hour (0–1)
 }
 
+// Lot and building positions: OpenStreetMap (© OpenStreetMap contributors, ODbL).
 export const PARKING_LOTS: ParkingLotInfo[] = [
-  { id: 'g1', name: 'G1 Parking Lot', zone: 'West', lat: 33.7797, lng: -118.1202, capacity: 400, peakFill: 0.95 },
-  { id: 'g2', name: 'G2 Parking Lot', zone: 'North / West', lat: 33.7834, lng: -118.1194, capacity: 650, peakFill: 0.9 },
-  { id: 'g3', name: 'G3 Parking Lot', zone: 'Central / West', lat: 33.7804, lng: -118.1173, capacity: 300, peakFill: 0.98 },
-  { id: 'g4', name: 'G4 Parking Lot', zone: 'North / West', lat: 33.7826, lng: -118.1188, capacity: 500, peakFill: 0.94 },
-  { id: 'g6', name: 'G6 Parking Lot', zone: 'North', lat: 33.7846, lng: -118.1174, capacity: 550, peakFill: 0.8 },
-  { id: 'pyramid-structure', name: 'Pyramid Parking Structure', zone: 'North / East', lat: 33.7852, lng: -118.1165, capacity: 1200, peakFill: 0.86 },
+  { id: 'g1', name: 'G1 Parking Lot', zone: 'West', lat: 33.7817, lng: -118.1192, capacity: 400, peakFill: 0.95 },
+  { id: 'g2', name: 'G2 Parking Lot', zone: 'North / West', lat: 33.7839, lng: -118.1208, capacity: 650, peakFill: 0.9 },
+  { id: 'g3', name: 'G3 Parking Lot', zone: 'Central / West', lat: 33.7829, lng: -118.1173, capacity: 300, peakFill: 0.98 },
+  { id: 'g4', name: 'G4 Parking Lot', zone: 'North / West', lat: 33.7844, lng: -118.1184, capacity: 500, peakFill: 0.94 },
+  { id: 'g6', name: 'G6 Parking Lot', zone: 'North', lat: 33.7849, lng: -118.1174, capacity: 550, peakFill: 0.8 },
+  { id: 'palo-verde-structure', name: 'Palo Verde North Parking Structure', zone: 'North / East', lat: 33.7872, lng: -118.1094, capacity: 1200, peakFill: 0.86 },
 ];
 
 export interface ParkingLotTelemetry {

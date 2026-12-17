@@ -1,32 +1,29 @@
+// src/components/CarpoolPostForm.tsx
+// UC #11: publish a ride offer (driver) or a ride request (rider).
 import React, { useState } from 'react';
-import {
-  carpoolApi,
-  type CarpoolPost,
-  type CarpoolRole,
-} from '../phase2/services/carpool.service';
+import { carpoolApi, type CarpoolPost, type CarpoolRole } from '../phase2/services/carpool.service';
+import { C, FONT, fieldInput, fieldLabel, panel, primaryButton, secondaryButton, sectionTitle, segmented, segmentedTrack } from './carpoolUi';
 
 interface CarpoolPostFormProps {
   userId: string;
   defaultDisplayName?: string;
   apiBaseUrl?: string;
   onSuccess?: (post: CarpoolPost) => void;
+  onCancel?: () => void;
 }
 
-export const CarpoolPostForm: React.FC<CarpoolPostFormProps> = ({
-  userId,
-  defaultDisplayName = '',
-  apiBaseUrl,
-  onSuccess,
-}) => {
+function todayLocalISO(): string {
+  // Local date (toISOString() is UTC, which is already "tomorrow" on a California evening).
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export const CarpoolPostForm: React.FC<CarpoolPostFormProps> = ({ userId, defaultDisplayName = '', apiBaseUrl, onSuccess, onCancel }) => {
   const [displayName, setDisplayName] = useState<string>(defaultDisplayName);
   const [role, setRole] = useState<CarpoolRole>('DRIVER');
   const [originArea, setOriginArea] = useState<string>('');
   const [destination, setDestination] = useState<string>('CSULB');
-  // Local date (toISOString() is UTC, which is already "tomorrow" on a California evening).
-  const [departureDate, setDepartureDate] = useState<string>(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  });
+  const [departureDate, setDepartureDate] = useState<string>(todayLocalISO);
   const [departureTime, setDepartureTime] = useState<string>('08:00');
   const [availableSeats, setAvailableSeats] = useState<number>(2);
   const [savedAlert, setSavedAlert] = useState<boolean>(false);
@@ -40,7 +37,7 @@ export const CarpoolPostForm: React.FC<CarpoolPostFormProps> = ({
     setStatusMessage(null);
 
     if (!displayName.trim() || !originArea.trim() || !destination.trim()) {
-      setErrorMessage('Please fill out your name, origin area, and destination.');
+      setErrorMessage('Please add your name, where you are leaving from, and your destination.');
       return;
     }
 
@@ -61,112 +58,86 @@ export const CarpoolPostForm: React.FC<CarpoolPostFormProps> = ({
         apiBaseUrl
       );
 
-      setStatusMessage('Carpool post published.');
+      setStatusMessage(role === 'DRIVER' ? 'Your ride is posted. Riders can now request a seat.' : 'Your request is posted. Drivers can now offer you a ride.');
       onSuccess?.(created);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to publish carpool post.');
+      setErrorMessage(err instanceof Error ? err.message : 'Could not publish your post. Try again.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <form onSubmit={handleSubmit} className="carpool-post-form">
-      <h2>Create Carpool Post</h2>
+    <form onSubmit={handleSubmit} style={{ ...panel, fontFamily: FONT, display: 'flex', flexDirection: 'column', gap: '18px' }} aria-labelledby="carpool-post-title">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
+        <div>
+          <h3 id="carpool-post-title" style={sectionTitle}>Post a ride</h3>
+          <p style={{ margin: '4px 0 0', fontSize: '13px', color: C.muted }}>Offer seats in your car, or let drivers know you need a ride.</p>
+        </div>
+        <div style={{ ...segmentedTrack, minWidth: '260px' }} role="radiogroup" aria-label="Post type">
+          <button type="button" role="radio" aria-checked={role === 'DRIVER'} onClick={() => setRole('DRIVER')} style={segmented(role === 'DRIVER')}>
+            I'm driving
+          </button>
+          <button type="button" role="radio" aria-checked={role === 'RIDER'} onClick={() => setRole('RIDER')} style={segmented(role === 'RIDER')}>
+            I need a ride
+          </button>
+        </div>
+      </div>
 
-      <label>
-        Display Name
-        <input
-          type="text"
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
-          placeholder="e.g., Nadhirah"
-          required
-        />
-      </label>
-
-      <label>
-        Role
-        <select
-          value={role}
-          onChange={(e) => setRole(e.target.value as CarpoolRole)}
-        >
-          <option value="DRIVER">Driver</option>
-          <option value="RIDER">Rider</option>
-        </select>
-      </label>
-
-      <label>
-        Origin Area
-        <input
-          type="text"
-          value={originArea}
-          onChange={(e) => setOriginArea(e.target.value)}
-          placeholder="e.g., Torrance / 90501"
-          required
-        />
-      </label>
-
-      <label>
-        Destination
-        <input
-          type="text"
-          value={destination}
-          onChange={(e) => setDestination(e.target.value)}
-          placeholder="e.g., CSULB Lot E1"
-          required
-        />
-      </label>
-
-      <label>
-        Departure Date
-        <input
-          type="date"
-          value={departureDate}
-          onChange={(e) => setDepartureDate(e.target.value)}
-          required
-        />
-      </label>
-
-      <label>
-        Departure Time
-        <input
-          type="time"
-          value={departureTime}
-          onChange={(e) => setDepartureTime(e.target.value)}
-          required
-        />
-      </label>
-
-      {role === 'DRIVER' && (
-        <label>
-          Available Seats
-          <input
-            type="number"
-            min={1}
-            max={8}
-            value={availableSeats}
-            onChange={(e) => setAvailableSeats(Number(e.target.value))}
-            required
-          />
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px' }}>
+        <label style={fieldLabel}>
+          Your name
+          <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="e.g. Nadhirah M." style={fieldInput} required />
         </label>
-      )}
+        <label style={fieldLabel}>
+          Leaving from
+          <input type="text" value={originArea} onChange={(e) => setOriginArea(e.target.value)} placeholder="City or ZIP, e.g. Torrance" style={fieldInput} required />
+        </label>
+        <label style={fieldLabel}>
+          Going to
+          <input type="text" value={destination} onChange={(e) => setDestination(e.target.value)} placeholder="e.g. CSULB Lot G4" style={fieldInput} required />
+        </label>
+        <label style={fieldLabel}>
+          Date
+          <input type="date" value={departureDate} onChange={(e) => setDepartureDate(e.target.value)} style={fieldInput} required />
+        </label>
+        <label style={fieldLabel}>
+          Departure time
+          <input type="time" value={departureTime} onChange={(e) => setDepartureTime(e.target.value)} style={fieldInput} required />
+        </label>
+        {role === 'DRIVER' && (
+          <label style={fieldLabel}>
+            Open seats
+            <input type="number" min={1} max={8} value={availableSeats} onChange={(e) => setAvailableSeats(Number(e.target.value))} style={fieldInput} required />
+          </label>
+        )}
+      </div>
 
-      <label>
-        <input
-          type="checkbox"
-          checked={savedAlert}
-          onChange={(e) => setSavedAlert(e.target.checked)}
-        />
-        Save departure alert for this trip
+      <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '14px', color: C.text, cursor: 'pointer' }}>
+        <input type="checkbox" checked={savedAlert} onChange={(e) => setSavedAlert(e.target.checked)} style={{ width: '16px', height: '16px', accentColor: C.navy }} />
+        Remind me before departure
       </label>
 
-      <button type="submit" disabled={isSubmitting}>
-        {isSubmitting ? 'Publishing...' : 'Publish Post'}
-      </button>
-
-      {statusMessage && <p role="status">{statusMessage}</p>}
-      {errorMessage && <p role="alert">{errorMessage}</p>}
+      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', borderTop: `1px solid ${C.line}`, paddingTop: '16px' }}>
+        <button type="submit" disabled={isSubmitting} style={primaryButton(isSubmitting)}>
+          {isSubmitting ? 'Publishing…' : role === 'DRIVER' ? 'Post my ride' : 'Post my request'}
+        </button>
+        {onCancel && (
+          <button type="button" onClick={onCancel} style={{ ...secondaryButton(), height: '40px' }}>
+            Cancel
+          </button>
+        )}
+        {statusMessage && (
+          <span role="status" style={{ fontSize: '13px', fontWeight: 600, color: C.green }}>
+            {statusMessage}
+          </span>
+        )}
+        {errorMessage && (
+          <span role="alert" style={{ fontSize: '13px', fontWeight: 600, color: C.red }}>
+            {errorMessage}
+          </span>
+        )}
+      </div>
     </form>
   );
 };
