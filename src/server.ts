@@ -44,7 +44,8 @@ import { EventsAndClubsService } from './phase2/events/eventsService';
 import { sendRsvpConfirmation, sendClubRegistrationConfirmation, sendRewardRedemptionEmail, sendAccountConfirmationEmail } from './phase2/utils/emailService';
 import { checkPasswordStrength, checkUsername } from './phase1/auth/passwordPolicy';
 import routes from './phase2/routes/index';
-import { createCarpoolRouter } from './phase2/routes/carpoolPosts.routes';
+import { createCarpoolRouter, startCarpoolReminders } from './phase2/routes/carpoolPosts.routes';
+import { sendPushToUser } from './phase2/services/pushNotifications';
 import { liveEngageRouter } from './phase2/routes/liveEngage.routes';
 import { createCampusAlertsRouter, startEngageEventNotifier } from './phase2/routes/campusAlerts.routes';
 import marketplaceRouter from './phase2/routes/marketplace';
@@ -668,6 +669,25 @@ async function initializeDatabase() {
         ]
       );
     }
+
+    // Everyday dining spots, one or more per campus area. Added on every start if missing,
+    // so older databases get them too. Each only shows while it is open (see campusAlerts.routes.ts).
+    await pool.query(
+      `
+      INSERT INTO food_alerts
+        (id, name, type, zone_id, location_label, distance_meters, expires_at, description, perks_or_hours, is_active)
+      VALUES
+        ('rest-library-cafe', 'Library Café', 'Restaurant', 'library', 'Library 1st Floor Entrance', 30, NULL,
+         'Coffee, tea, pastries and grab-and-go snacks.', '7:30 AM – 8:00 PM', TRUE),
+        ('rest-usu-food-court', 'USU Food Court', 'Restaurant', 'usu', 'USU Level 1', 40, NULL,
+         'Burgers, bowls, pizza and salads in one place.', '8:00 AM – 7:00 PM', TRUE),
+        ('ft-north-coffee-cart', 'North Campus Coffee Cart', 'Food Truck', 'north-campus', 'Walkway by the Pyramid', 60, NULL,
+         'Iced coffee, smoothies and breakfast sandwiches.', '7:30 AM – 3:00 PM', TRUE),
+        ('ft-ecs-evening-snacks', 'ECS Evening Snack Cart', 'Food Truck', 'engineering-ecs', 'ECS Courtyard', 80, NULL,
+         'Wraps, chips, energy drinks and fruit cups for evening classes.', '3:00 PM – 9:00 PM', TRUE)
+      ON CONFLICT (id) DO NOTHING
+      `
+    );
 
     const existingSpotsCount = await pool.query(`SELECT COUNT(*)::int AS count FROM study_spots`);
     if (existingSpotsCount.rows[0]?.count === 0) {
@@ -3516,7 +3536,22 @@ app.post(['/api/v1/clubs/:clubId/report-link', '/api/clubs/:clubId/report-link']
 app.use('/api/v1', marketplaceRouter);
 app.use('/api/v1', routes);
 // UC #11: Carpool Matching & Ride Requests (used by the Carpool tab)
-app.use('/api/carpool', createCarpoolRouter(prisma));
+// Who is posting/requesting comes from the sign-in token. Older posts may be saved under the
+// student's user id or an alias instead of their email, so those count as theirs too.
+app.use(
+  '/api/carpool',
+  createCarpoolRouter(prisma, {
+    getUserEmail: getRequiredUserEmail,
+    // Push alerts for new requests, answers, messages and ride changes (if the student turned notifications on).
+    notify: (email, payload) => sendPushToUser(pool, email, payload),
+    idsForEmail: async (email: string) => {
+      const ids = [...(SELLER_ID_ALIASES[email] || [])];
+      const prismaUser = await prisma.user.findUnique({ where: { email } }).catch(() => null);
+      if (prismaUser?.id) ids.push(prismaUser.id);
+      return ids;
+    },
+  })
+);
 
 app.post(
   '/api/v1/marketplace/chats',
@@ -3929,6 +3964,8 @@ initializeDatabase().then(() => {
   server.listen(PORT, () => {
     console.log(`🚀 Combined Phase 1 & Phase 2 server running on http://localhost:${PORT}`);
     startEngageEventNotifier(pool); // push alerts for newly posted CSULB events
+    // "Remind me before departure": a push 30 minutes before rides that asked for it.
+    startCarpoolReminders({ prisma, pool, notify: (email, payload) => sendPushToUser(pool, email, payload) });
   });
 });
 

@@ -106,9 +106,16 @@ export async function enablePushNotifications(prefs: PushPreferences): Promise<v
       throw err;
     }
   }
+  // The sign-in token links this device to the student, so carpool alerts reach them too.
+  let token: string | null = null;
+  try {
+    token = localStorage.getItem('sso_token');
+  } catch {
+    // storage blocked
+  }
   const res = await fetch('/api/push/subscribe', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ subscription: sub.toJSON(), ...prefs }),
   });
   if (!res.ok) throw new Error(await readError(res, 'Could not save your notification settings.'));
@@ -124,4 +131,61 @@ export async function disablePushNotifications(): Promise<void> {
     body: JSON.stringify({ endpoint: sub.endpoint }),
   }).catch(() => {});
   await sub.unsubscribe();
+}
+
+/** Sends one test notification to this device, so students can check banners show up. */
+export async function sendTestNotification(): Promise<void> {
+  const sub = await getCurrentSubscription();
+  if (!sub || Notification.permission !== 'granted') {
+    throw new Error('Turn on notifications first.');
+  }
+  const res = await fetch('/api/push/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint: sub.endpoint }),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Could not send the test notification.'));
+}
+
+const LINKED_KEY = 'crf_push_linked_token_v1';
+
+/**
+ * If this device already has notifications on, tells the server who is signed in now.
+ * Runs when the app opens and after sign-in, so personal alerts (carpool requests,
+ * ride reminders) reach the right student without turning notifications off and on.
+ * Does nothing if notifications are off or nothing changed. Never asks for permission.
+ */
+export async function relinkPushSubscription(): Promise<void> {
+  if (!isPushSupported() || Notification.permission !== 'granted') return;
+
+  let token: string | null = null;
+  try {
+    token = localStorage.getItem('sso_token');
+  } catch {
+    return;
+  }
+  if (!token) return;
+
+  const sub = await getCurrentSubscription();
+  if (!sub) return;
+
+  const linkedAs = `${sub.endpoint}|${token}`;
+  try {
+    if (localStorage.getItem(LINKED_KEY) === linkedAs) return;
+  } catch {
+    // storage blocked: link anyway
+  }
+
+  const res = await fetch('/api/push/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ subscription: sub.toJSON(), ...loadSavedPreferences() }),
+  });
+  if (res.ok) {
+    try {
+      localStorage.setItem(LINKED_KEY, linkedAs);
+    } catch {
+      // ignore
+    }
+  }
 }

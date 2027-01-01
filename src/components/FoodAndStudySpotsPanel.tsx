@@ -335,7 +335,7 @@ export const FoodAndStudySpotsPanel: React.FC = () => {
             </div>
             {foodElsewhere.length > 0 && (
               <div style={{ marginTop: '12px' }}>
-                <p style={{ margin: '0 0 8px', fontWeight: 800, color: '#111827' }}>Elsewhere on campus</p>
+                <p style={{ margin: '0 0 8px', fontWeight: 800, color: '#111827' }}>Open now elsewhere on campus (closest first)</p>
                 <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   {foodElsewhere.slice(0, 4).map((item) => {
                     const zoneLabel = CAMPUS_ZONES.find((z) => z.id === item.zoneId)?.label ?? item.zoneId;
@@ -343,6 +343,15 @@ export const FoodAndStudySpotsPanel: React.FC = () => {
                       <li key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: '0.6rem', padding: '8px 12px' }}>
                         <span>
                           <strong style={{ color: '#111827' }}>{item.name}</strong> · {zoneLabel} — {item.locationLabel}
+                          {typeof item.metersFromSelectedZone === 'number' && (
+                            <span style={{ color: '#6B7280' }}>
+                              {' '}· ~{item.metersFromSelectedZone < 1000 ? `${Math.round(item.metersFromSelectedZone / 10) * 10} m` : `${(item.metersFromSelectedZone / 1000).toFixed(1)} km`} away
+                              {' '}(~{Math.max(1, Math.round(item.metersFromSelectedZone / 80))} min walk)
+                            </span>
+                          )}
+                          {item.type !== 'Beach Bites' && item.perksOrHours && (
+                            <span style={{ color: '#047857', fontWeight: 700 }}> · {item.perksOrHours}</span>
+                          )}
                         </span>
                         <button
                           type="button"

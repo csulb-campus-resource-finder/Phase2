@@ -31,11 +31,17 @@ interface CarpoolProfileCardProps {
   onViewDetails?: (post: CarpoolPost) => void;
   /** Request status the viewer already has on this post, if any. */
   myRequestStatus?: CarpoolRequestStatus | null;
+  /** Own post: edit or delete the ride. */
+  onEdit?: (post: CarpoolPost) => void;
+  onDelete?: (post: CarpoolPost) => void;
+  deleting?: boolean;
+  /** Opens the chat for a request on the viewer's own post. */
+  onMessage?: (request: CarpoolMatchRequest, post: CarpoolPost) => void;
 }
 
 const metaItem: React.CSSProperties = { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 };
-const metaLabel: React.CSSProperties = { fontSize: '11px', fontWeight: 600, color: C.faint, textTransform: 'uppercase', letterSpacing: '0.04em' };
-const metaValue: React.CSSProperties = { fontSize: '14px', fontWeight: 600, color: C.ink };
+const metaLabel: React.CSSProperties = { fontSize: '13px', fontWeight: 600, color: C.faint, textTransform: 'uppercase', letterSpacing: '0.04em' };
+const metaValue: React.CSSProperties = { fontSize: '16px', fontWeight: 600, color: C.ink };
 
 export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
   post,
@@ -47,8 +53,13 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
   respondingRequestId = null,
   onViewDetails,
   myRequestStatus = null,
+  onEdit,
+  onDelete,
+  deleting = false,
+  onMessage,
 }) => {
-  const { name, verified } = splitDisplayName(post.displayName);
+  // The ✓ comes from the account (set by the server), not from the name.
+  const { name, verified } = splitDisplayName(post.displayName, Boolean(post.verified));
   const isDriver = post.role === 'DRIVER';
   const past = isPastRide(post);
   const full = isDriver && post.availableSeats <= 0;
@@ -79,15 +90,15 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
         <div
           aria-hidden="true"
           style={{
-            width: '40px',
-            height: '40px',
+            width: '46px',
+            height: '46px',
             flexShrink: 0,
             borderRadius: '50%',
             background: isDriver ? C.navySoft : C.goldSoft,
             color: isDriver ? C.navy : C.amber,
             display: 'grid',
             placeItems: 'center',
-            fontSize: '14px',
+            fontSize: '16px',
             fontWeight: 700,
           }}
         >
@@ -95,16 +106,16 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
         </div>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-            <span style={{ fontSize: '15px', fontWeight: 700, color: C.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: '17px', fontWeight: 700, color: C.ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {name}
             </span>
             {verified && (
-              <span title="Verified CSULB student" style={{ color: C.blue, fontSize: '13px', fontWeight: 700 }} aria-label="Verified CSULB student">
+              <span title="Verified CSULB student" style={{ color: C.blue, fontSize: '15px', fontWeight: 700 }} aria-label="Verified CSULB student">
                 ✓
               </span>
             )}
           </div>
-          <div style={{ fontSize: '12px', color: C.muted, marginTop: '1px' }}>
+          <div style={{ fontSize: '14px', color: C.muted, marginTop: '1px' }}>
             {verified ? 'Verified CSULB student' : 'CSULB student'}
             {post.createdAt ? ` · ${postedOn(post.createdAt)}` : ''}
           </div>
@@ -115,11 +126,11 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
       {/* Route */}
       <div style={{ display: 'grid', gridTemplateColumns: '14px 1fr', columnGap: '10px', rowGap: '4px', alignItems: 'center' }}>
         <span style={{ width: '10px', height: '10px', borderRadius: '50%', border: `2px solid ${C.navy}`, boxSizing: 'border-box', justifySelf: 'center' }} />
-        <span style={{ fontSize: '14px', color: C.text }}>{post.originArea}</span>
+        <span style={{ fontSize: '16px', color: C.text }}>{post.originArea}</span>
         <span style={{ width: '2px', height: '14px', background: C.line, justifySelf: 'center' }} />
         <span />
         <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: C.gold, justifySelf: 'center' }} />
-        <span style={{ fontSize: '14px', color: C.ink, fontWeight: 600 }}>{post.destination}</span>
+        <span style={{ fontSize: '16px', color: C.ink, fontWeight: 600 }}>{post.destination}</span>
       </div>
 
       {/* When / seats */}
@@ -152,7 +163,7 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
       {(post.savedAlert || isOwnPost || past) && (
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           {isOwnPost && <span style={pill('#EEF2FF', '#4338CA')}>Your post</span>}
-          {post.savedAlert && <span style={pill(C.blueSoft, C.blue)}>🔔 Departure alert on</span>}
+          {post.savedAlert && <span style={pill(C.blueSoft, C.blue)}>🔔 Reminder 30 min before</span>}
           {past && <span style={pill('#F1F5F9', C.muted)}>Ride date has passed</span>}
         </div>
       )}
@@ -160,7 +171,7 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
       {/* Requests on the viewer's own post */}
       {isOwnPost && (
         <div style={{ borderTop: `1px solid ${C.line}`, paddingTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <div style={{ fontSize: '13px', fontWeight: 700, color: C.ink }}>
+          <div style={{ fontSize: '15px', fontWeight: 700, color: C.ink }}>
             Ride requests{' '}
             <span style={{ color: C.muted, fontWeight: 500 }}>
               {requests.length === 0 ? '· none yet' : pending > 0 ? `· ${pending} waiting` : `· ${requests.length}`}
@@ -171,18 +182,23 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
             const busy = respondingRequestId === req.requestId;
             return (
               <div key={req.requestId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '14px', color: C.text, fontWeight: 500 }}>{req.requesterName}</span>
+                <span style={{ fontSize: '16px', color: C.text, fontWeight: 500 }}>{req.requesterName}</span>
+                {onMessage && (req.status === 'PENDING' || req.status === 'ACCEPTED') && (
+                  <button type="button" onClick={() => onMessage(req, post)} style={{ ...secondaryButton(), height: '38px' }}>
+                    💬 Message
+                  </button>
+                )}
                 {req.status === 'PENDING' && onRespond ? (
                   <span style={{ display: 'flex', gap: '6px' }}>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => onRespond(req.requestId, 'ACCEPTED')}
-                      style={{ ...secondaryButton(busy), height: '32px', background: C.green, borderColor: C.green, color: '#FFFFFF' }}
+                      style={{ ...secondaryButton(busy), height: '38px', background: C.green, borderColor: C.green, color: '#FFFFFF' }}
                     >
                       Accept
                     </button>
-                    <button type="button" disabled={busy} onClick={() => onRespond(req.requestId, 'DECLINED')} style={{ ...secondaryButton(busy), height: '32px' }}>
+                    <button type="button" disabled={busy} onClick={() => onRespond(req.requestId, 'DECLINED')} style={{ ...secondaryButton(busy), height: '38px' }}>
                       Decline
                     </button>
                   </span>
@@ -192,6 +208,25 @@ export const CarpoolProfileCard: React.FC<CarpoolProfileCardProps> = ({
               </div>
             );
           })}
+          {(onEdit || onDelete) && (
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
+              {onEdit && !past && (
+                <button type="button" onClick={() => onEdit(post)} style={secondaryButton()}>
+                  ✏️ Edit ride
+                </button>
+              )}
+              {onDelete && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => onDelete(post)}
+                  style={{ ...secondaryButton(deleting), color: C.red, borderColor: '#FECACA' }}
+                >
+                  {deleting ? 'Deleting…' : '🗑 Delete'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 

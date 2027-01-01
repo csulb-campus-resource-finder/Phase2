@@ -42,6 +42,8 @@ export interface SubscriptionInput {
   auth: string;
   categories: PushCategory[];
   zones: string[];
+  /** The signed-in student, so personal alerts (carpool requests, ride reminders) reach them. */
+  userEmail?: string | null;
 }
 
 let configured: boolean | null = null;
@@ -137,6 +139,9 @@ export async function ensurePushTables(pool: Pool): Promise<void> {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
 
+    ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS user_email TEXT;
+    CREATE INDEX IF NOT EXISTS push_subscriptions_user_email ON push_subscriptions (user_email);
+
     CREATE TABLE IF NOT EXISTS push_seen_events (
       id TEXT PRIMARY KEY,
       seen_at TIMESTAMPTZ DEFAULT NOW()
@@ -150,15 +155,23 @@ export async function saveSubscription(
 ): Promise<void> {
   await pool.query(
     `INSERT INTO push_subscriptions
-       (endpoint, p256dh, auth, categories, zones)
-     VALUES ($1, $2, $3, $4, $5)
+       (endpoint, p256dh, auth, categories, zones, user_email)
+     VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (endpoint) DO UPDATE
        SET p256dh = EXCLUDED.p256dh,
            auth = EXCLUDED.auth,
            categories = EXCLUDED.categories,
            zones = EXCLUDED.zones,
+           user_email = COALESCE(EXCLUDED.user_email, push_subscriptions.user_email),
            updated_at = NOW()`,
-    [s.endpoint, s.p256dh, s.auth, s.categories, s.zones]
+    [
+      s.endpoint,
+      s.p256dh,
+      s.auth,
+      s.categories,
+      s.zones,
+      s.userEmail ? s.userEmail.trim().toLowerCase() : null
+    ]
   );
 }
 
@@ -206,6 +219,15 @@ export async function sendPushToSubscribers(
     [target.category, target.zoneId ?? null]
   );
 
+  return sendToRows(pool, rows, payload);
+}
+
+/** Sends one payload to the given subscriptions; drops ones the browser has removed (404/410). */
+async function sendToRows(
+  pool: Pool,
+  rows: any[],
+  payload: PushPayload
+): Promise<{ sent: number; removed: number }> {
   const body = JSON.stringify(payload);
 
   let sent = 0;
@@ -244,4 +266,58 @@ export async function sendPushToSubscribers(
   );
 
   return { sent, removed };
+}
+
+/**
+ * Sends a notification to one device only (the "Send a test notification" button).
+ * Returns sent: 0 if this device never turned notifications on.
+ */
+export async function sendPushToEndpoint(
+  pool: Pool,
+  endpoint: string,
+  payload: PushPayload
+): Promise<{ sent: number; removed: number; skipped?: string }> {
+  if (!isPushConfigured()) {
+    return { sent: 0, removed: 0, skipped: 'VAPID keys not set' };
+  }
+
+  await ensurePushTables(pool);
+  const { rows } = await pool.query(
+    `SELECT endpoint, p256dh, auth
+     FROM push_subscriptions
+     WHERE endpoint = $1`,
+    [endpoint]
+  );
+
+  return sendToRows(pool, rows, payload);
+}
+
+/**
+ * Sends a personal notification to every device where this student turned
+ * notifications on (carpool requests, answers, messages and ride reminders).
+ * Does nothing if they never turned notifications on.
+ */
+export async function sendPushToUser(
+  pool: Pool,
+  email: string,
+  payload: PushPayload
+): Promise<{ sent: number; removed: number; skipped?: string }> {
+  if (!isPushConfigured()) {
+    return { sent: 0, removed: 0, skipped: 'VAPID keys not set' };
+  }
+
+  const clean = String(email ?? '').trim().toLowerCase();
+  if (!clean.includes('@')) {
+    return { sent: 0, removed: 0, skipped: 'no email' };
+  }
+
+  await ensurePushTables(pool);
+  const { rows } = await pool.query(
+    `SELECT endpoint, p256dh, auth
+     FROM push_subscriptions
+     WHERE user_email = $1`,
+    [clean]
+  );
+
+  return sendToRows(pool, rows, payload);
 }

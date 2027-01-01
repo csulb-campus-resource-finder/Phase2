@@ -37,7 +37,7 @@ export const panel: React.CSSProperties = {
 
 export const sectionTitle: React.CSSProperties = {
   margin: 0,
-  fontSize: '17px',
+  fontSize: '22px',
   fontWeight: 700,
   color: C.ink,
   letterSpacing: '-0.01em',
@@ -47,18 +47,18 @@ export const fieldLabel: React.CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: '6px',
-  fontSize: '12px',
+  fontSize: '14px',
   fontWeight: 600,
   color: C.text,
 };
 
 export const fieldInput: React.CSSProperties = {
-  height: '40px',
-  padding: '0 12px',
+  height: '48px',
+  padding: '0 14px',
   borderRadius: '10px',
   border: `1px solid ${C.line}`,
   background: C.surface,
-  fontSize: '14px',
+  fontSize: '16px',
   color: C.ink,
   fontFamily: FONT,
   boxSizing: 'border-box',
@@ -67,13 +67,13 @@ export const fieldInput: React.CSSProperties = {
 };
 
 export const primaryButton = (disabled = false): React.CSSProperties => ({
-  height: '40px',
-  padding: '0 18px',
+  height: '46px',
+  padding: '0 20px',
   borderRadius: '10px',
   border: 'none',
   background: C.navy,
   color: '#FFFFFF',
-  fontSize: '14px',
+  fontSize: '16px',
   fontWeight: 600,
   fontFamily: FONT,
   cursor: disabled ? 'not-allowed' : 'pointer',
@@ -82,13 +82,13 @@ export const primaryButton = (disabled = false): React.CSSProperties => ({
 });
 
 export const secondaryButton = (disabled = false): React.CSSProperties => ({
-  height: '36px',
-  padding: '0 14px',
+  height: '42px',
+  padding: '0 16px',
   borderRadius: '10px',
   border: `1px solid ${C.line}`,
   background: C.surface,
   color: C.ink,
-  fontSize: '13px',
+  fontSize: '15px',
   fontWeight: 600,
   fontFamily: FONT,
   cursor: disabled ? 'not-allowed' : 'pointer',
@@ -104,7 +104,7 @@ export const pill = (bg: string, fg: string): React.CSSProperties => ({
   borderRadius: '999px',
   background: bg,
   color: fg,
-  fontSize: '12px',
+  fontSize: '14px',
   fontWeight: 600,
   lineHeight: 1.5,
   whiteSpace: 'nowrap',
@@ -113,14 +113,14 @@ export const pill = (bg: string, fg: string): React.CSSProperties => ({
 export function segmented(active: boolean): React.CSSProperties {
   return {
     flex: 1,
-    height: '34px',
+    height: '40px',
     padding: '0 12px',
     border: 'none',
     borderRadius: '8px',
     background: active ? C.surface : 'transparent',
     color: active ? C.ink : C.muted,
     boxShadow: active ? '0 1px 3px rgba(15, 23, 42, 0.12)' : 'none',
-    fontSize: '13px',
+    fontSize: '15px',
     fontWeight: 600,
     fontFamily: FONT,
     cursor: 'pointer',
@@ -184,11 +184,13 @@ export function isPastRide(post: Pick<CarpoolPost, 'departureDate' | 'departureT
   return rideStartsAt(post) < now;
 }
 
-/** "Jordan M. (Verified CSULB)" → { name: "Jordan M.", verified: true } */
-export function splitDisplayName(displayName: string): { name: string; verified: boolean } {
-  const verified = /\(\s*verified\s+csulb\s*\)/i.test(displayName || '');
-  const name = (displayName || 'CSULB Student').replace(/\(\s*verified\s+csulb\s*\)/i, '').trim();
-  return { name: name || 'CSULB Student', verified };
+/**
+ * Cleans the name for display. The ✓ badge comes from the account (post.verified, set by the
+ * server for CSULB emails), never from the name, so typing "(Verified CSULB)" earns nothing.
+ */
+export function splitDisplayName(displayName: string, verified = false): { name: string; verified: boolean } {
+  const name = (displayName || 'CSULB Student').replace(/\(\s*verified[^)]*\)/gi, '').trim();
+  return { name: name || 'CSULB Student', verified: Boolean(verified) };
 }
 
 export function initials(name: string): string {

@@ -22,6 +22,8 @@ export interface FoodOption {
   expiresAt?: string; // ISO string for Beach Bites alerts
   description: string;
   perksOrHours: string;
+  /** Walking distance from the area the student picked (set for "Elsewhere on campus"). */
+  metersFromSelectedZone?: number;
 }
 
 export type CrowdLevel = 'Quiet' | 'Moderate' | 'Busy' | 'Full' | 'Unavailable';
@@ -227,12 +229,21 @@ export async function fetchFoodElsewhere(excludeZoneId: CampusZoneId, onlyBeachB
     const data = await res.json();
     if (!Array.isArray(data.items)) return [];
     const now = Date.now();
-    return (data.items as FoodOption[]).filter(
-      (item) =>
-        item.zoneId !== excludeZoneId &&
-        (!onlyBeachBites || item.type === 'Beach Bites') &&
-        !(item.type === 'Beach Bites' && item.expiresAt && new Date(item.expiresAt).getTime() <= now)
-    );
+    const from = CAMPUS_ZONES.find((z) => z.id === excludeZoneId);
+    return (data.items as FoodOption[])
+      .filter(
+        (item) =>
+          item.zoneId !== excludeZoneId &&
+          (!onlyBeachBites || item.type === 'Beach Bites') &&
+          !(item.type === 'Beach Bites' && item.expiresAt && new Date(item.expiresAt).getTime() <= now)
+      )
+      .map((item) => {
+        const zone = CAMPUS_ZONES.find((z) => z.id === item.zoneId);
+        const meters = from && zone ? Math.round(metersBetween(from.lat, from.lng, zone.lat, zone.lng)) : undefined;
+        return { ...item, metersFromSelectedZone: meters };
+      })
+      // Closest first, so each area you pick shows a different order.
+      .sort((a, b) => (a.metersFromSelectedZone ?? Infinity) - (b.metersFromSelectedZone ?? Infinity));
   } catch {
     return [];
   }

@@ -6,6 +6,19 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 // Shows a message instead of a blank page if the app crashes (for example offline).
 import { AppErrorBoundary } from './AppErrorBoundary';
+// Shows notifications inside the page while it is open, and links this device to the signed-in student.
+import { NotificationCenter } from '../components/NotificationCenter';
+
+// Tapping a notification opens links like /?tab=carpool: open that tab, then tidy the address bar.
+try {
+  const tab = new URLSearchParams(window.location.search).get('tab');
+  if (tab && /^[a-z-]{2,30}$/.test(tab)) {
+    sessionStorage.setItem('activeTab', tab);
+    window.history.replaceState(null, '', window.location.pathname);
+  }
+} catch {
+  // storage blocked: open the default tab
+}
 
 // Finds and retrieves the target DOM container element with the ID 'root' from the HTML document.
 const rootElement = document.getElementById('root');
@@ -19,6 +32,7 @@ if (rootElement) {
     <React.StrictMode>
       <AppErrorBoundary>
         <App />
+        <NotificationCenter />
       </AppErrorBoundary>
     </React.StrictMode>
   );

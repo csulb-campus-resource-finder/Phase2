@@ -1,196 +1,406 @@
 // public/sw.js - Campus Resource Finder Service Worker
-// v3: also pre-caches the built JS/CSS bundles, so the app loads offline
-// even if the worker was installed during that same page load.
-// v4: keeps the saved page up to date after each online visit (offline banner, emergency contacts).
-// v5: shows push notifications (Beach Bites alerts, new campus events) and opens them on tap.
-// v6: never caches Vite dev files or Socket.IO traffic, and only saves API answers that
-//     are worth reading offline (not uploads, auth or push calls).
-// v7: also falls back to saved data when the server is running but can't reach the
-//     database (no internet → the server answers 500/502/503), e.g. with npm run start + npm run client.
-const CACHE_NAME = 'beach-perks-pwa-v7';
+// v3–v7: offline shell + bundles, saved API answers, push notifications, skips Vite dev files.
+// v8: waits for cache writes, only deletes this app's old caches, skips no-store/private answers,
+//     checks notification links, caches the app icons + manifest, and notifications show the
+//     app icon, buzz on phones and also appear as a banner inside the page when it is open.
+
+const CACHE_NAME = 'beach-perks-pwa-v8';
+const CACHE_PREFIX = 'beach-perks-pwa-';
 
 function offlineApiResponse() {
-  return new Response(JSON.stringify({ error: 'Offline mode: Data unavailable' }), {
-    status: 503,
-    headers: { 'Content-Type': 'application/json' },
-  });
+  return new Response(
+    JSON.stringify({ error: 'Offline mode: Data unavailable' }),
+    {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    }
+  );
 }
 
-// Requests the worker must not touch: Vite's dev server files (cached copies would
-// show old code while you edit), live Socket.IO traffic, and the worker itself.
+// Requests the worker must not touch: Vite development files,
+// live Socket.IO traffic, and the service worker itself.
 function isBypassed(url) {
   return (
-    url.pathname.startsWith('/@') || // /@vite/client, /@react-refresh, /@fs/...
+    url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/node_modules/') ||
     url.pathname.startsWith('/socket.io/') ||
     url.pathname === '/sw.js' ||
-    url.searchParams.has('t') // Vite hot-reload timestamps
+    url.searchParams.has('t')
   );
 }
 
-// API answers to keep for offline reading. Sign-in, push and live search are left out.
+// API answers to keep for offline reading.
+// Authentication and push endpoints are never cached.
 function isCacheableApi(url) {
   if (!url.pathname.startsWith('/api/')) return false;
+
   return !(
     url.pathname.startsWith('/api/auth') ||
     url.pathname.startsWith('/api/v1/auth') ||
     url.pathname.startsWith('/api/push')
   );
 }
-const SHELL = ['/', '/index.html'];
 
-// Install: cache the page shell, then every /assets/ file that index.html links to.
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
+
+// Check whether a response is safe to cache.
+function canCacheResponse(response) {
+  if (!response || !response.ok || response.type === 'opaque') {
+    return false;
+  }
+
+  const cacheControl = response.headers.get('Cache-Control') || '';
+
+  if (/\b(no-store|private)\b/i.test(cacheControl)) {
+    return false;
+  }
+
+  return true;
+}
+
+// Install: cache the page shell and built JS/CSS bundles.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
+
       console.log('[Service Worker] Pre-caching offline shell assets');
 
-      // Cache '/' and '/index.html'; skip any that fail instead of failing the install.
       await Promise.all(
-        SHELL.map((url) => cache.add(url).catch((err) => console.warn('[Service Worker] Skipped', url, err)))
+        SHELL.map(async (url) => {
+          try {
+            await cache.add(url);
+          } catch (err) {
+            console.warn('[Service Worker] Skipped', url, err);
+          }
+        })
       );
 
-      // Read index.html and find the hashed bundle files Vite built (e.g. /assets/index-abc123.js).
+      // Find the built Vite bundles referenced by index.html.
       try {
-        const res = await fetch('/index.html', { cache: 'no-store' });
-        const html = await res.text();
+        const response = await fetch('/index.html', {
+          cache: 'no-store',
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        const html = await response.text();
+
         const assetUrls = Array.from(
-          new Set([...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]))
+          new Set(
+            [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)]
+              .map((match) => match[1])
+          )
         );
+
         await Promise.all(
-          assetUrls.map((url) => cache.add(url).catch((err) => console.warn('[Service Worker] Skipped', url, err)))
+          assetUrls.map(async (url) => {
+            try {
+              await cache.add(url);
+            } catch (err) {
+              console.warn('[Service Worker] Skipped', url, err);
+            }
+          })
         );
+
         console.log('[Service Worker] Pre-cached bundles:', assetUrls);
       } catch (err) {
-        console.warn('[Service Worker] Could not pre-cache bundles', err);
+        console.warn(
+          '[Service Worker] Could not pre-cache bundles',
+          err
+        );
       }
+
+      await self.skipWaiting();
     })()
   );
-  self.skipWaiting();
 });
 
-// Activate: delete caches from older versions.
+// Activate: remove only older Campus Resource Finder caches.
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((names) =>
-      Promise.all(
-        names
-          .filter((name) => name !== CACHE_NAME)
-          .map((name) => {
+    (async () => {
+      const cacheNames = await caches.keys();
+
+      await Promise.all(
+        cacheNames
+          .filter(
+            (name) =>
+              name.startsWith(CACHE_PREFIX) &&
+              name !== CACHE_NAME
+          )
+          .map(async (name) => {
             console.log('[Service Worker] Deleting old cache:', name);
-            return caches.delete(name);
+            await caches.delete(name);
           })
-      )
-    )
+      );
+
+      await self.clients.claim();
+
+      console.log('[Service Worker] Activated:', CACHE_NAME);
+    })()
   );
-  self.clients.claim();
 });
 
+// Fetch: handle API requests, navigation and static assets.
 self.addEventListener('fetch', (event) => {
-  // Only GET requests can be cached; POST/PUT/DELETE go straight to the network.
+  // Only GET requests can be cached.
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
-  // Leave other sites (Google Maps, fonts, extensions) alone.
+
+  // Leave other websites alone.
   if (url.origin !== self.location.origin) return;
+
   if (isBypassed(url)) return;
 
-  // Sign-in and push calls always go to the network.
-  if (url.pathname.startsWith('/api/') && !isCacheableApi(url)) return;
+  // Authentication and push requests always go to the network.
+  if (
+    url.pathname.startsWith('/api/') &&
+    !isCacheableApi(url)
+  ) {
+    return;
+  }
 
-  // API: network first, fall back to the last saved response when offline.
+  // API: network first, then use saved data if unavailable.
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
-      fetch(event.request)
-        .then(async (response) => {
+      (async () => {
+        try {
+          const response = await fetch(event.request);
+
           if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+            if (canCacheResponse(response)) {
+              const cache = await caches.open(CACHE_NAME);
+
+              await cache.put(
+                event.request,
+                response.clone()
+              );
+            }
+
             return response;
           }
-          // Server is up but its database isn't reachable (or the dev proxy can't reach the
-          // server): use the last good copy if there is one.
+
+          // Use previously saved data when the backend or database
+          // returns a server error.
           if (response.status >= 500) {
             const cached = await caches.match(event.request);
+
             if (cached) return cached;
           }
+
           return response;
-        })
-        .catch(() => caches.match(event.request).then((cached) => cached || offlineApiResponse()))
+        } catch (err) {
+          console.warn('[Service Worker] API request failed:', err);
+
+          const cached = await caches.match(event.request);
+
+          return cached || offlineApiResponse();
+        }
+      })()
     );
+
     return;
   }
 
-  // Page loads: network first so new builds show up, cached page when offline.
+  // Navigation: network first so users receive the latest application.
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          // Save the latest page so the newest build (and its bundles) loads offline.
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+      (async () => {
+        try {
+          const response = await fetch(event.request);
+
+          // Only save real app pages. Opening /manifest.webmanifest or an icon
+          // in the address bar must not replace the saved offline page.
+          const isHtml = (response.headers.get('Content-Type') || '').includes('text/html');
+
+          if (response.ok && isHtml) {
+            const cache = await caches.open(CACHE_NAME);
+
+            await cache.put(
+              '/index.html',
+              response.clone()
+            );
           }
+
           return response;
-        })
-        .catch(() => caches.match('/index.html').then((cached) => cached || caches.match('/')))
+        } catch (err) {
+          console.warn(
+            '[Service Worker] Navigation offline:',
+            err
+          );
+
+          const cached =
+            await caches.match('/index.html') ||
+            await caches.match('/');
+
+          return cached || Response.error();
+        }
+      })()
     );
+
     return;
   }
 
-  // Static files (JS, CSS, images): cache first, and save anything new for offline use.
+  // Static files (JS, CSS, images): cache first.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
+    (async () => {
+      const cached = await caches.match(event.request);
+
       if (cached) return cached;
-      return fetch(event.request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return response;
-        })
-        .catch(() => Response.error());
-    })
+
+      try {
+        const response = await fetch(event.request);
+
+        if (canCacheResponse(response)) {
+          const cache = await caches.open(CACHE_NAME);
+
+          await cache.put(
+            event.request,
+            response.clone()
+          );
+        }
+
+        return response;
+      } catch (err) {
+        console.warn(
+          '[Service Worker] Static asset unavailable:',
+          err
+        );
+
+        return Response.error();
+      }
+    })()
   );
 });
 
 // ---------------- Push notifications ----------------
-// The server sends { title, body, url, tag }. Shown even when the app is closed.
+// Server sends { title, body, url, tag }.
+// Notifications work even when the app is closed.
 self.addEventListener('push', (event) => {
   let data = {};
+
   try {
     data = event.data ? event.data.json() : {};
   } catch {
-    data = { body: event.data ? event.data.text() : '' };
+    data = {
+      body: event.data ? event.data.text() : '',
+    };
   }
+
   const title = data.title || 'CSULB Campus Resource Finder';
+
+  let notificationUrl = '/';
+
+  try {
+    const parsedUrl = new URL(
+      data.url || '/',
+      self.location.origin
+    );
+
+    if (
+      parsedUrl.protocol === 'https:' ||
+      parsedUrl.protocol === 'http:'
+    ) {
+      notificationUrl = parsedUrl.href;
+    }
+  } catch {
+    notificationUrl = '/';
+  }
+
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body: data.body || '',
-      tag: data.tag || undefined,
-      data: { url: data.url || '/' },
-    })
+    (async () => {
+      // The phone/computer banner. Shown even when the app is closed.
+      await self.registration.showNotification(title, {
+        body: data.body || '',
+        tag: data.tag || undefined,
+        renotify: Boolean(data.tag), // buzz again if an alert with the same tag is updated
+        icon: '/icons/icon-192.png',
+        badge: '/icons/badge-72.png',
+        vibrate: [120, 60, 120],
+        data: {
+          url: notificationUrl,
+        },
+      });
+
+      // If the app is open, show the same alert inside the page too
+      // (src/components/NotificationCenter.tsx).
+      const windows = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+
+      for (const client of windows) {
+        client.postMessage({
+          type: 'crf-push',
+          title,
+          body: data.body || '',
+          url: notificationUrl,
+        });
+      }
+    })()
   );
 });
 
-// Tapping a notification focuses an open app window (or opens one) at the alert's link.
+// Tapping a notification focuses an open app window
+// or opens a new window at the notification link.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = new URL(event.notification.data?.url || '/', self.location.origin).href;
+
+  let target = self.location.origin + '/';
+
+  try {
+    const parsedUrl = new URL(
+      event.notification.data?.url || '/',
+      self.location.origin
+    );
+
+    if (
+      parsedUrl.protocol === 'https:' ||
+      parsedUrl.protocol === 'http:'
+    ) {
+      target = parsedUrl.href;
+    }
+  } catch {
+    target = self.location.origin + '/';
+  }
+
   event.waitUntil(
     (async () => {
-      // Links to other sites (like CSULB Engage) open in a new window.
-      if (new URL(target).origin !== self.location.origin) return self.clients.openWindow(target);
-      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const targetUrl = new URL(target);
+
+      // External links, such as CSULB Engage, open separately.
+      if (targetUrl.origin !== self.location.origin) {
+        return self.clients.openWindow(target);
+      }
+
+      const windows = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+
       for (const client of windows) {
-        if (new URL(client.url).origin === self.location.origin && 'focus' in client) {
-          await client.navigate(target).catch(() => {});
+        if (
+          new URL(client.url).origin === self.location.origin &&
+          'focus' in client
+        ) {
+          try {
+            await client.navigate(target);
+          } catch (err) {
+            console.warn(
+              '[Service Worker] Could not navigate existing window:',
+              err
+            );
+          }
+
           return client.focus();
         }
       }
+
       return self.clients.openWindow(target);
     })()
   );
