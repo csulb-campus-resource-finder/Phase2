@@ -2,7 +2,8 @@
 // UC #11 – Campus Carpool Hub page: search, post a ride, my requests, and all rides.
 // State and API calls stay in App.tsx; this component only lays the page out.
 import React, { useMemo, useState } from 'react';
-import type { CarpoolMatchRequest, CarpoolPost, CarpoolRequestStatus, MyCarpoolRequest } from '../phase2/services/carpool.service';
+import { carpoolApi, type CarpoolMatchRequest, type CarpoolPost, type CarpoolRequestStatus, type MyCarpoolRequest } from '../phase2/services/carpool.service';
+import { CarpoolChat } from './CarpoolChat';
 import { CarpoolMatchSearch } from './CarpoolMatchSearch';
 import { CarpoolPostForm } from './CarpoolPostForm';
 import { CarpoolProfileCard } from './CarpoolProfileCard';
@@ -28,6 +29,8 @@ type RespondStatus = Extract<CarpoolRequestStatus, 'ACCEPTED' | 'DECLINED' | 'CA
 
 export interface CarpoolHubProps {
   currentUserId: string;
+  /** Every id the student's posts may be saved under (email, older user id). Defaults to currentUserId. */
+  myUserIds?: string[];
   defaultDisplayName: string;
   posts: CarpoolPost[];
   loading: boolean;
@@ -46,6 +49,15 @@ export interface CarpoolHubProps {
   respondingRequestId: string | null;
   selectedMatch: CarpoolPost | null;
   onSelectMatch: (post: CarpoolPost | null) => void;
+  /** Reload the rides after an edit or delete (App: loadCarpoolPosts). */
+  onPostsChanged?: () => void;
+}
+
+interface OpenChat {
+  requestId: string;
+  otherName: string;
+  rideLabel: string;
+  canSend: boolean;
 }
 
 type Filter = 'ALL' | 'DRIVER' | 'RIDER' | 'MINE';
@@ -74,6 +86,35 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
   } = props;
 
   const [filter, setFilter] = useState<Filter>('ALL');
+  const [editingPost, setEditingPost] = useState<CarpoolPost | null>(null);
+  const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+  const [chat, setChat] = useState<OpenChat | null>(null);
+  const [hubMessage, setHubMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  const rideLabelFor = (p: CarpoolPost) =>
+    `${p.originArea} → ${p.destination} · ${formatRideDate(p.departureDate)} at ${formatRideTime(p.departureTime)}`;
+
+  const startEdit = (post: CarpoolPost) => {
+    setEditingPost(post);
+    setHubMessage(null);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const deletePost = async (post: CarpoolPost) => {
+    const riders = (post.requests ?? []).filter((r) => r.status === 'ACCEPTED' || r.status === 'PENDING').length;
+    const warning = riders > 0 ? ` ${riders} student${riders === 1 ? '' : 's'} who requested it will be told it was cancelled.` : '';
+    if (!window.confirm(`Delete your ride ${rideLabelFor(post)}?${warning} This can't be undone.`)) return;
+    setDeletingPostId(post.id);
+    try {
+      await carpoolApi.deletePost(post.id);
+      setHubMessage({ kind: 'ok', text: 'Your ride was deleted.' });
+      props.onPostsChanged?.();
+    } catch (err) {
+      setHubMessage({ kind: 'error', text: err instanceof Error ? err.message : 'Could not delete the ride.' });
+    } finally {
+      setDeletingPostId(null);
+    }
+  };
   const [showPast, setShowPast] = useState(false);
 
   const myRequestStatusByPost = useMemo(() => {
@@ -82,7 +123,8 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
     return map;
   }, [myRequests]);
 
-  const isMine = (p: CarpoolPost) => Boolean(currentUserId) && p.userId === currentUserId;
+  const myIds = (props.myUserIds?.length ? props.myUserIds : [currentUserId]).map((x) => String(x || '').toLowerCase()).filter(Boolean);
+  const isMine = (p: CarpoolPost) => myIds.includes(String(p.userId || '').toLowerCase());
 
   const upcoming = useMemo(() => posts.filter((p) => !isPastRide(p)), [posts]);
   const pastCount = posts.length - upcoming.length;
@@ -121,11 +163,11 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
       {/* Page header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '16px', flexWrap: 'wrap' }}>
         <div>
-          <p style={{ margin: 0, fontSize: '12px', fontWeight: 700, color: C.amber, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+          <p style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: C.amber, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
             Commute together
           </p>
-          <h2 style={{ margin: '4px 0 0', fontSize: '26px', fontWeight: 800, color: C.ink, letterSpacing: '-0.02em' }}>Campus Carpool</h2>
-          <p style={{ margin: '6px 0 0', fontSize: '14px', color: C.muted, maxWidth: '560px', lineHeight: 1.5 }}>
+          <h2 style={{ margin: '4px 0 0', fontSize: '30px', fontWeight: 800, color: C.ink, letterSpacing: '-0.02em' }}>Campus Carpool</h2>
+          <p style={{ margin: '6px 0 0', fontSize: '16px', color: C.muted, maxWidth: '560px', lineHeight: 1.5 }}>
             Share rides to CSULB with other verified students. Find a match, post your own ride, and manage requests in one place.
           </p>
         </div>
@@ -135,35 +177,69 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
       </div>
 
       {/* At a glance */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '14px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '14px' }}>
         <div style={statCard}>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: C.muted }}>Upcoming rides</span>
-          <span style={{ fontSize: '24px', fontWeight: 800, color: C.ink }}>{stats.rides}</span>
+          <span style={{ fontSize: '14px', fontWeight: 600, color: C.muted }}>Upcoming rides</span>
+          <span style={{ fontSize: '28px', fontWeight: 800, color: C.ink }}>{stats.rides}</span>
         </div>
         <div style={statCard}>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: C.muted }}>Open seats</span>
-          <span style={{ fontSize: '24px', fontWeight: 800, color: C.ink }}>{stats.seats}</span>
+          <span style={{ fontSize: '14px', fontWeight: 600, color: C.muted }}>Open seats</span>
+          <span style={{ fontSize: '28px', fontWeight: 800, color: C.ink }}>{stats.seats}</span>
         </div>
         <div style={statCard}>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: C.muted }}>Requests waiting on you</span>
-          <span style={{ fontSize: '24px', fontWeight: 800, color: stats.waiting > 0 ? C.amber : C.ink }}>{stats.waiting}</span>
+          <span style={{ fontSize: '14px', fontWeight: 600, color: C.muted }}>Requests waiting on you</span>
+          <span style={{ fontSize: '28px', fontWeight: 800, color: stats.waiting > 0 ? C.amber : C.ink }}>{stats.waiting}</span>
         </div>
       </div>
 
       {notice && (
         <div
           role="status"
-          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '12px 16px', borderRadius: '12px', background: C.blueSoft, color: C.blue, fontSize: '14px', fontWeight: 600 }}
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '12px 16px', borderRadius: '12px', background: C.blueSoft, color: C.blue, fontSize: '16px', fontWeight: 600 }}
         >
           <span>{notice}</span>
-          <button type="button" onClick={onDismissNotice} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: C.blue, cursor: 'pointer', fontSize: '16px', fontWeight: 700 }}>
+          <button type="button" onClick={onDismissNotice} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: C.blue, cursor: 'pointer', fontSize: '18px', fontWeight: 700 }}>
             ×
           </button>
         </div>
       )}
 
-      {showCreateForm && (
+      {hubMessage && (
+        <div
+          role="status"
+          style={{ padding: '12px 16px', borderRadius: '12px', fontSize: '16px', fontWeight: 600, background: hubMessage.kind === 'ok' ? C.greenSoft : C.redSoft, color: hubMessage.kind === 'ok' ? C.green : C.red }}
+        >
+          {hubMessage.text}
+        </div>
+      )}
+
+      {editingPost && (
+        <CarpoolPostForm
+          key={editingPost.id}
+          userId={currentUserId || 'guest'}
+          editingPost={editingPost}
+          onSuccess={() => {
+            setEditingPost(null);
+            setHubMessage({ kind: 'ok', text: 'Your ride was updated.' });
+            props.onPostsChanged?.();
+          }}
+          onCancel={() => setEditingPost(null)}
+        />
+      )}
+
+      {showCreateForm && !editingPost && (
         <CarpoolPostForm userId={currentUserId || 'guest'} defaultDisplayName={props.defaultDisplayName} onSuccess={onPostCreated} onCancel={onToggleCreateForm} />
+      )}
+
+      {chat && (
+        <CarpoolChat
+          key={chat.requestId}
+          requestId={chat.requestId}
+          otherName={chat.otherName}
+          rideLabel={chat.rideLabel}
+          canSend={chat.canSend}
+          onClose={() => setChat(null)}
+        />
       )}
 
       <CarpoolMatchSearch
@@ -177,8 +253,8 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
 
       {selectedMatch && (
         <div style={{ ...panel, padding: '16px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', borderColor: '#BFDBFE', background: C.blueSoft }}>
-          <div style={{ fontSize: '14px', color: C.ink, lineHeight: 1.6 }}>
-            <strong>{splitDisplayName(selectedMatch.displayName).name}</strong> · {selectedMatch.role === 'DRIVER' ? 'Driver' : 'Rider'}
+          <div style={{ fontSize: '16px', color: C.ink, lineHeight: 1.6 }}>
+            <strong>{splitDisplayName(selectedMatch.displayName, selectedMatch.verified).name}</strong> · {selectedMatch.role === 'DRIVER' ? 'Driver' : 'Rider'}
             <br />
             {selectedMatch.originArea} → {selectedMatch.destination} · {formatRideDate(selectedMatch.departureDate)} at {formatRideTime(selectedMatch.departureTime)}
             {selectedMatch.role === 'DRIVER' ? ` · ${selectedMatch.availableSeats} open seat${selectedMatch.availableSeats === 1 ? '' : 's'}` : ''}
@@ -212,20 +288,36 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
                   }}
                 >
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: '14px', fontWeight: 600, color: C.ink }}>
+                    <div style={{ fontSize: '16px', fontWeight: 600, color: C.ink }}>
                       {req.post ? `${req.post.originArea} → ${req.post.destination}` : 'This post was removed'}
                     </div>
                     {req.post && (
-                      <div style={{ fontSize: '13px', color: C.muted, marginTop: '2px' }}>
+                      <div style={{ fontSize: '15px', color: C.muted, marginTop: '2px' }}>
                         with {splitDisplayName(req.post.displayName).name} · {formatRideDate(req.post.departureDate)} at {formatRideTime(req.post.departureTime)}
                       </div>
                     )}
                     {req.status === 'DECLINED' && (
-                      <div style={{ fontSize: '13px', color: C.muted, marginTop: '2px' }}>Search above to find another match.</div>
+                      <div style={{ fontSize: '15px', color: C.muted, marginTop: '2px' }}>Search above to find another match.</div>
                     )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <span style={pill(s.bg, s.fg)}>{s.label}</span>
+                    {req.post && (req.status === 'PENDING' || req.status === 'ACCEPTED') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChat({
+                            requestId: req.requestId,
+                            otherName: splitDisplayName(req.post!.displayName).name,
+                            rideLabel: rideLabelFor(req.post!),
+                            canSend: true,
+                          })
+                        }
+                        style={secondaryButton()}
+                      >
+                        💬 Message
+                      </button>
+                    )}
                     {req.status === 'PENDING' && (
                       <button
                         type="button"
@@ -251,7 +343,7 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
             All rides
           </h3>
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
-            <div style={segmentedTrack} role="tablist" aria-label="Filter rides">
+            <div style={{ ...segmentedTrack, flexWrap: 'wrap', maxWidth: '100%' }} role="tablist" aria-label="Filter rides">
               {filters.map((f) => (
                 <button key={f.value} type="button" role="tab" aria-selected={filter === f.value} onClick={() => setFilter(f.value)} style={segmented(filter === f.value)}>
                   {f.label}
@@ -259,7 +351,7 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
               ))}
             </div>
             {pastCount > 0 && (
-              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', color: C.muted, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '15px', color: C.muted, cursor: 'pointer' }}>
                 <input type="checkbox" checked={showPast} onChange={(e) => setShowPast(e.target.checked)} style={{ accentColor: C.navy }} />
                 Show past rides ({pastCount})
               </label>
@@ -268,17 +360,17 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
         </div>
 
         {loading ? (
-          <p style={{ fontSize: '14px', color: C.muted }}>Loading rides…</p>
+          <p style={{ fontSize: '16px', color: C.muted }}>Loading rides…</p>
         ) : error ? (
-          <p role="alert" style={{ fontSize: '14px', color: C.red, fontWeight: 600 }}>
+          <p role="alert" style={{ fontSize: '16px', color: C.red, fontWeight: 600 }}>
             {error}
           </p>
         ) : visible.length === 0 ? (
           <div style={{ ...panel, textAlign: 'center', padding: '36px 22px' }}>
-            <div style={{ fontSize: '15px', fontWeight: 700, color: C.ink }}>
+            <div style={{ fontSize: '17px', fontWeight: 700, color: C.ink }}>
               {filter === 'MINE' ? "You haven't posted a ride yet" : 'No upcoming rides here yet'}
             </div>
-            <p style={{ margin: '6px 0 16px', fontSize: '14px', color: C.muted }}>
+            <p style={{ margin: '6px 0 16px', fontSize: '16px', color: C.muted }}>
               {pastCount > 0 && !showPast ? 'Older rides are hidden. ' : ''}Be the first: post a ride and other students can find you.
             </p>
             {!showCreateForm && (
@@ -288,7 +380,7 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
             )}
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))', gap: '16px' }}>
             {visible.map((post) => {
               const mine = isMine(post);
               return (
@@ -302,6 +394,20 @@ export const CarpoolHub: React.FC<CarpoolHubProps> = (props) => {
                   onRequestMatch={mine ? undefined : onRequestMatch}
                   isRequesting={requestingPostId === post.id}
                   myRequestStatus={mine ? null : myRequestStatusByPost[post.id] ?? null}
+                  onEdit={mine ? startEdit : undefined}
+                  onDelete={mine ? deletePost : undefined}
+                  deleting={deletingPostId === post.id}
+                  onMessage={
+                    mine
+                      ? (r, p) =>
+                          setChat({
+                            requestId: r.requestId,
+                            otherName: r.requesterName,
+                            rideLabel: rideLabelFor(p),
+                            canSend: r.status === 'PENDING' || r.status === 'ACCEPTED',
+                          })
+                      : undefined
+                  }
                 />
               );
             })}

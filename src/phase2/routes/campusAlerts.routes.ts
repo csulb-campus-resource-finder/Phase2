@@ -28,6 +28,7 @@ import {
   isPushConfigured,
   removeSubscription,
   saveSubscription,
+  sendPushToEndpoint,
   sendPushToSubscribers,
   validateSubscription,
 } from '../services/pushNotifications';
@@ -36,6 +37,8 @@ import {
   fetchUpcomingEngageEvents,
   type LiveEngageEvent,
 } from './liveEngage.routes';
+
+import { isOpenNow } from '../services/foodHours';
 
 // --------------------------------------------------
 // Types and configuration
@@ -387,8 +390,18 @@ export function createCampusAlertsRouter({
           [zoneId]
         );
 
+        // Food trucks and restaurants only show while they are open.
+        // Beach Bites alerts already stop at their expiry time.
+        const now = new Date();
+        const items = rows
+          .map((row: any) => ({
+            ...row,
+            openNow: row.type === 'Beach Bites' ? true : isOpenNow(row.perksOrHours, now),
+          }))
+          .filter((row: any) => row.openNow !== false);
+
         return res.json({
-          items: rows,
+          items,
         });
 
       } catch (err) {
@@ -614,7 +627,8 @@ export function createCampusAlertsRouter({
       try {
         await whenReady();
 
-        await saveSubscription(pool, input);
+        // Remember who this device belongs to, for personal alerts (carpool requests and reminders).
+        await saveSubscription(pool, { ...input, userEmail: getUserEmail(req) });
 
         return res.status(201).json({
           categories: input.categories,
@@ -626,6 +640,67 @@ export function createCampusAlertsRouter({
 
         return res.status(500).json({
           error: 'Could not save your notification settings.',
+        });
+      }
+    }
+  );
+
+  // ================================================
+  // Web Push: Test notification (this device only)
+  // ================================================
+
+  const lastTestAt = new Map<string, number>();
+
+  router.post(
+    '/api/push/test',
+    async (req: Request, res: Response) => {
+
+      if (!isPushConfigured()) {
+        return res.status(503).json({
+          error: 'Notifications are not set up on this server yet.',
+        });
+      }
+
+      const endpoint = String(req.body?.endpoint ?? '');
+
+      if (!endpoint.startsWith('https://')) {
+        return res.status(400).json({
+          error: 'Turn on notifications first.',
+        });
+      }
+
+      // One test every 10 seconds per device.
+      const last = lastTestAt.get(endpoint) ?? 0;
+      if (Date.now() - last < 10_000) {
+        return res.status(429).json({
+          error: 'Wait a few seconds before sending another test.',
+        });
+      }
+      lastTestAt.set(endpoint, Date.now());
+
+      try {
+        await whenReady();
+
+        const result = await sendPushToEndpoint(pool, endpoint, {
+          title: '🔔 Test notification',
+          body: 'Notifications from Campus Resource Finder are working on this device.',
+          url: '/?tab=events',
+          tag: 'crf-test',
+        });
+
+        if (result.sent === 0) {
+          return res.status(404).json({
+            error: 'This device is not registered. Turn notifications off and on again.',
+          });
+        }
+
+        return res.json({ sent: result.sent });
+
+      } catch (err) {
+        console.error('Push test error:', err);
+
+        return res.status(500).json({
+          error: 'Could not send the test notification.',
         });
       }
     }

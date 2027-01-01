@@ -37,9 +37,8 @@ import {
 import { fetchSafeMeetupZones } from '../phase2/services/api.js';
 import { FoodAndStudySpotsPanel } from '../components/FoodAndStudySpotsPanel';
 import { CampusExperienceDashboard } from '../components/CampusExperienceDashboard';
-import { CarpoolMatchSearch } from '../components/CarpoolMatchSearch';
-import { CarpoolPostForm } from '../components/CarpoolPostForm';
-import { CarpoolProfileCard } from '../components/CarpoolProfileCard';
+import { CarpoolHub } from '../components/CarpoolHub';
+import { splitDisplayName } from '../components/carpoolUi';
 import {
   carpoolApi,
   type CarpoolPost,
@@ -2644,7 +2643,7 @@ export default function App() {
         ...prev,
         [post.id]: [...(prev[post.id] ?? []), createdRequest],
       }));
-      setCarpoolNotice(`Ride request sent to ${post.displayName}. You'll see their answer under "My Ride Requests".`);
+      setCarpoolNotice(`Ride request sent to ${splitDisplayName(post.displayName).name}. You'll see their answer under "My ride requests".`);
       const mine = await carpoolApi.listMyRequests(requesterId).catch(() => null);
       if (mine) setMyCarpoolRequests(mine);
     } catch (err) {
@@ -3333,244 +3332,27 @@ export default function App() {
           </div>
         )}
         {activeTab === 'carpool' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-              <div>
-                <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 900, color: '#111827' }}>
-                  🚗 CSULB Campus Carpool Hub
-                </h2>
-                <p style={{ margin: '4px 0 0', fontSize: '14px', color: '#4B5563' }}>
-                  Search commuter matches, create a new ride or rider post, and view full post & request details.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowCreateCarpoolForm((prev) => !prev)}
-                style={{
-                  padding: '10px 16px',
-                  background: '#002B49',
-                  color: '#FFC72C',
-                  border: 'none',
-                  borderRadius: '0.75rem',
-                  fontWeight: 800,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                }}
-              >
-                {showCreateCarpoolForm ? '✕ Close Post Form' : '➕ Create Carpool Post'}
-              </button>
-            </div>
-
-            {showCreateCarpoolForm && (
-              <CarpoolPostForm
-                userId={currentSellerId || effectiveEmail || 'guest'}
-                defaultDisplayName={user?.name || user?.username || currentUserAccount?.username || ''}
-                onSuccess={handleCarpoolPostCreated}
-              />
-            )}
-
-            {carpoolNotice && (
-              <div
-                role="status"
-                style={{ padding: '10px 14px', borderRadius: '0.75rem', background: '#EFF6FF', color: '#1E40AF', fontSize: '13px', fontWeight: 700, display: 'flex', justifyContent: 'space-between', gap: '10px' }}
-              >
-                <span>{carpoolNotice}</span>
-                <button type="button" onClick={() => setCarpoolNotice(null)} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: '#1E40AF', cursor: 'pointer', fontWeight: 800 }}>
-                  ✕
-                </button>
-              </div>
-            )}
-
-            <CarpoolMatchSearch
-              currentUserId={carpoolUserId}
-              initialDestination="CSULB"
-              onSelectMatch={(match) => setSelectedCarpoolMatch(match)}
-              onRequestMatch={handleRequestCarpoolMatch}
-              requestingPostId={requestingPostId}
-            />
-
-            {myCarpoolRequests.length > 0 && (
-              <section>
-                <h3 style={{ margin: '0 0 10px', fontSize: '18px', fontWeight: 800, color: '#111827' }}>
-                  📨 My Ride Requests
-                </h3>
-                <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {myCarpoolRequests.map((req) => (
-                    <li
-                      key={req.requestId}
-                      style={{ border: '1px solid #E5E7EB', borderRadius: '0.75rem', padding: '10px 14px', background: '#FFFFFF', fontSize: '13px', color: '#374151', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}
-                    >
-                      <span>
-                        {req.post
-                          ? `${req.post.displayName}: ${req.post.originArea} → ${req.post.destination} (${req.post.departureDate} ${req.post.departureTime})`
-                          : 'Post removed'}{' '}
-                        —{' '}
-                        <strong style={{ color: req.status === 'ACCEPTED' ? '#059669' : req.status === 'DECLINED' ? '#DC2626' : '#92400E' }}>
-                          {req.status === 'ACCEPTED' ? '✓ Match confirmed' : req.status === 'DECLINED' ? 'Declined' : req.status === 'CANCELLED' ? 'Cancelled' : 'Waiting for reply'}
-                        </strong>
-                        {req.status === 'DECLINED' && ' — search above to find other matches.'}
-                      </span>
-                      {req.status === 'PENDING' && (
-                        <button
-                          type="button"
-                          disabled={respondingRequestId === req.requestId}
-                          onClick={() => handleRespondCarpoolRequest(req.requestId, 'CANCELLED')}
-                          style={{ padding: '6px 10px', borderRadius: '0.5rem', border: '1px solid #D1D5DB', background: '#FFFFFF', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}
-                        >
-                          Cancel request
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {selectedCarpoolMatch && (
-              <div
-                style={{
-                  padding: '14px 18px',
-                  borderRadius: '0.85rem',
-                  background: '#F0F9FF',
-                  border: '1px solid #BAE6FD',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '12px',
-                }}
-              >
-                <div style={{ fontSize: '13px', color: '#002B49' }}>
-                  <strong>Selected Match ({selectedCarpoolMatch.role}):</strong> {selectedCarpoolMatch.displayName} |{' '}
-                  {selectedCarpoolMatch.originArea} → {selectedCarpoolMatch.destination} |{' '}
-                  {selectedCarpoolMatch.departureDate} at {selectedCarpoolMatch.departureTime} | Seats:{' '}
-                  {selectedCarpoolMatch.role === 'DRIVER' ? selectedCarpoolMatch.availableSeats : 'N/A (Rider)'}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedCarpoolMatch(null)}
-                  style={{
-                    background: '#FFFFFF',
-                    border: '1px solid #7DD3FC',
-                    color: '#0369A1',
-                    borderRadius: '0.5rem',
-                    padding: '6px 10px',
-                    fontWeight: 700,
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-
-            <section>
-              <h3 style={{ margin: '0 0 14px', fontSize: '18px', fontWeight: 800, color: '#111827' }}>
-                📋 All Carpool Posts
-              </h3>
-
-              {loadingCarpoolPosts ? (
-                <p style={{ fontSize: '14px', color: '#6B7280' }}>Loading carpool posts...</p>
-              ) : carpoolError ? (
-                <p role="alert" style={{ fontSize: '14px', color: '#DC2626', fontWeight: 700 }}>
-                  {carpoolError}
-                </p>
-              ) : carpoolPosts.length === 0 ? (
-                <p style={{ fontSize: '14px', color: '#6B7280' }}>
-                  No carpool posts found. Click <strong>Create Carpool Post</strong> to publish one.
-                </p>
-              ) : (
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
-                    gap: '16px',
-                  }}
-                >
-                  {carpoolPosts.map((post) => {
-                    const allRequests = [
-                      ...(post.requests ?? []),
-                      ...(submittedRequestsByPost[post.id] ?? []).filter(
-                        (extra) => !(post.requests ?? []).some((r) => r.requestId === extra.requestId)
-                      ),
-                    ];
-                    const isMyPost = Boolean(carpoolUserId) && post.userId === carpoolUserId;
-
-                    return (
-                      <div
-                        key={post.id}
-                        style={{
-                          border: '1px solid #E5E7EB',
-                          borderRadius: '1rem',
-                          padding: '12px',
-                          background: '#F9FAFB',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '10px',
-                        }}
-                      >
-                        <CarpoolProfileCard
-                          post={post}
-                          onRequestMatch={isMyPost ? undefined : handleRequestCarpoolMatch}
-                          isRequesting={requestingPostId === post.id}
-                        />
-                        {isMyPost && (
-                          <span style={{ fontSize: '11px', fontWeight: 800, color: '#7C3AED', padding: '0 4px' }}>
-                            Your post — respond to requests below
-                          </span>
-                        )}
-
-                        <div style={{ fontSize: '12px', color: '#4B5563', padding: '0 4px' }}>
-                          <div>
-                            <strong>Post ID:</strong> {post.id} &bull; <strong>User:</strong> {post.userId}
-                          </div>
-                          <div>
-                            <strong>Departure Alert:</strong> {post.savedAlert ? 'Saved' : 'Not Saved'} &bull;{' '}
-                            <strong>Created:</strong> {post.createdAt}
-                          </div>
-
-                          {allRequests.length > 0 && (
-                            <div style={{ marginTop: '8px' }}>
-                              <strong>Match Requests ({allRequests.length}):</strong>
-                              <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
-                                {allRequests.map((req) => (
-                                  <li key={req.requestId} style={{ marginBottom: '4px' }}>
-                                    {req.requesterName} &mdash; <strong>{req.status}</strong>
-                                    {isMyPost && req.status === 'PENDING' && (
-                                      <span style={{ display: 'inline-flex', gap: '6px', marginLeft: '8px' }}>
-                                        <button
-                                          type="button"
-                                          disabled={respondingRequestId === req.requestId}
-                                          onClick={() => handleRespondCarpoolRequest(req.requestId, 'ACCEPTED')}
-                                          style={{ padding: '3px 10px', borderRadius: '0.5rem', border: 'none', background: '#10B981', color: '#FFFFFF', fontWeight: 800, fontSize: '11px', cursor: 'pointer' }}
-                                        >
-                                          Accept
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={respondingRequestId === req.requestId}
-                                          onClick={() => handleRespondCarpoolRequest(req.requestId, 'DECLINED')}
-                                          style={{ padding: '3px 10px', borderRadius: '0.5rem', border: 'none', background: '#EF4444', color: '#FFFFFF', fontWeight: 800, fontSize: '11px', cursor: 'pointer' }}
-                                        >
-                                          Decline
-                                        </button>
-                                      </span>
-                                    )}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
+          <CarpoolHub
+            currentUserId={effectiveEmail || carpoolUserId || ''}
+            myUserIds={[effectiveEmail, carpoolUserId].filter(Boolean) as string[]}
+            defaultDisplayName={user?.name || user?.username || currentUserAccount?.username || ''}
+            posts={carpoolPosts}
+            loading={loadingCarpoolPosts}
+            error={carpoolError}
+            extraRequestsByPost={submittedRequestsByPost}
+            myRequests={myCarpoolRequests}
+            notice={carpoolNotice}
+            onDismissNotice={() => setCarpoolNotice(null)}
+            showCreateForm={showCreateCarpoolForm}
+            onToggleCreateForm={() => setShowCreateCarpoolForm((prev) => !prev)}
+            onPostCreated={handleCarpoolPostCreated}
+            onRequestMatch={handleRequestCarpoolMatch}
+            requestingPostId={requestingPostId}
+            onRespond={handleRespondCarpoolRequest}
+            respondingRequestId={respondingRequestId}
+            selectedMatch={selectedCarpoolMatch}
+            onSelectMatch={setSelectedCarpoolMatch}
+          />
         )}
         {activeTab === 'rewards' && (
           <RewardsShopView profile={userProfile} onCheckout={handleCheckoutItem} />
@@ -3587,7 +3369,7 @@ export default function App() {
             }}
           />
         )}
-        {activeTab === 'about' && <AboutPage />}
+        {activeTab === 'about' && <AboutPage onNavigate={(tab) => setActiveTab(tab as any)} />}
       </div>
 
       {showAuthModal && (

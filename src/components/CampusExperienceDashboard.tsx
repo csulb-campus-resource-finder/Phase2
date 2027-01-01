@@ -1,7 +1,7 @@
 // src/components/CampusExperienceDashboard.tsx
 // Phase 2 – Campus Life tab: UC #7 (schedule-synced timeline), UC #8 (parking traffic),
 // UC #12 (community & engagement actions). Carpool (UC #11) stays in the Carpool tab.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   COMMUNITY_ACTION_LABELS,
   COMMUNITY_ACTION_POINTS,
@@ -24,6 +24,7 @@ import {
   fetchMyClassBlocks,
   fetchParkingTelemetry,
   fetchTransitArrivals,
+  findNextClass,
   formatMinutes,
   getRouteDetails,
   hasClassConflict,
@@ -211,6 +212,37 @@ export const CampusExperienceDashboard: React.FC<CampusExperienceDashboardProps>
   const [parkingView, setParkingView] = useState<'list' | 'map'>('list');
   const [destinationId, setDestinationId] = useState<string>('ecs');
   const [selectedLotId, setSelectedLotId] = useState<string | null>(null);
+  const [nextClassNote, setNextClassNote] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
+  const autoDestinationDone = useRef(false);
+
+  // The class that's on now or coming up next, from the same schedule the timeline uses.
+  const nextClass = useMemo(() => findNextClass(classes), [classes]);
+  const isOnParkingMap = (id: string | null): id is string => Boolean(id) && CAMPUS_BUILDINGS.some((b) => b.id === id);
+
+  const applyNextClassDestination = (auto = false) => {
+    const sampleNote = scheduleSource === 'sample' ? ' (sample schedule)' : '';
+    if (!nextClass) {
+      if (!auto) setNextClassNote({ kind: 'warn', text: `No upcoming classes found in your schedule this week${sampleNote}.` });
+      return;
+    }
+    if (!isOnParkingMap(nextClass.buildingId)) {
+      if (!auto) {
+        setNextClassNote({ kind: 'warn', text: `Your next class is ${nextClass.summary}, but that building isn't on the parking map yet. Pick the closest building instead.` });
+      }
+      return;
+    }
+    setDestinationId(nextClass.buildingId);
+    setSelectedLotId(null);
+    setNextClassNote({ kind: 'ok', text: `🎓 Parking for your next class: ${nextClass.summary}${sampleNote}.` });
+  };
+
+  // Once the real schedule loads, point the parking map at the next class automatically.
+  useEffect(() => {
+    if (autoDestinationDone.current || scheduleSource === 'sample') return;
+    autoDestinationDone.current = true;
+    applyNextClassDestination(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scheduleSource, nextClass]);
 
   const loadParking = React.useCallback(() => {
     setLoadingLots(true);
@@ -518,12 +550,26 @@ export const CampusExperienceDashboard: React.FC<CampusExperienceDashboardProps>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '12px' }}>
           <label style={{ fontSize: '12px', fontWeight: 700, color: NAVY }}>
             Destination{' '}
-            <select value={destinationId} onChange={(e) => setDestinationId(e.target.value)} style={controlStyle}>
+            <select
+              value={destinationId}
+              onChange={(e) => {
+                setDestinationId(e.target.value);
+                setNextClassNote(null);
+              }}
+              style={controlStyle}
+            >
               {CAMPUS_BUILDINGS.map((b) => (
                 <option key={b.id} value={b.id}>{b.name}</option>
               ))}
             </select>
           </label>
+          <button
+            type="button"
+            onClick={() => applyNextClassDestination(false)}
+            style={{ ...controlStyle, background: GOLD, borderColor: GOLD, color: NAVY, fontWeight: 800, cursor: 'pointer' }}
+          >
+            🎓 Next class
+          </button>
           <label style={{ fontSize: '12px', fontWeight: 700, color: NAVY }}>
             Sort{' '}
             <select value={sortBy} onChange={(e) => setSortBy(e.target.value as 'congestion' | 'distance')} style={controlStyle}>
@@ -535,6 +581,23 @@ export const CampusExperienceDashboard: React.FC<CampusExperienceDashboardProps>
             {loadingLots ? 'Loading…' : '↻ Refresh'}
           </button>
         </div>
+
+        {nextClassNote && (
+          <div
+            role="status"
+            style={{
+              background: nextClassNote.kind === 'ok' ? '#ECFDF5' : '#FFFBEB',
+              color: nextClassNote.kind === 'ok' ? '#065F46' : '#92400E',
+              padding: '8px 12px',
+              borderRadius: '0.5rem',
+              fontSize: '12px',
+              fontWeight: 700,
+              marginBottom: '12px',
+            }}
+          >
+            {nextClassNote.text}
+          </div>
+        )}
 
         {parkingBanner && !loadingLots && (
           <div role="status" style={{ background: '#FEF3C7', color: '#92400E', padding: '8px 12px', borderRadius: '0.5rem', fontSize: '12px', fontWeight: 700, marginBottom: '12px' }}>

@@ -307,6 +307,74 @@ export async function fetchMyClassBlocks(): Promise<{ classes: ClassBlock[]; sou
   return { classes: SAMPLE_CLASSES, source: 'sample', isSample: true };
 }
 
+// --- Next class (used by the Campus Map and the Campus Life parking map) -----------------
+
+export interface NextClass {
+  block: ClassBlock;
+  /** When this meeting of the class starts. */
+  startsAt: Date;
+  /** True when the class has started but not ended yet. */
+  inProgress: boolean;
+  /** Matching campus building id (e.g. "ecs"), or null if the building isn't on our maps. */
+  buildingId: string | null;
+  buildingName: string | null;
+  /** "Today", "Tomorrow" or a weekday like "Thursday". */
+  dayLabel: string;
+  /** Short sentence for the UI, e.g. "CECS 491A today at 2:00 PM in ECS 308". */
+  summary: string;
+}
+
+/**
+ * The class that is in progress now, or else the next one in the coming week.
+ * Mon/Wed classes meet on both days, Tue/Thu on both, Fri on Fridays.
+ */
+export function findNextClass(classes: ClassBlock[], now: Date = new Date()): NextClass | null {
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  for (let offset = 0; offset <= 7; offset += 1) {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    const group = dayGroupForDate(date);
+    if (!group) continue;
+
+    const candidates = classes
+      .filter((c) => c.day === group && (offset > 0 || c.endMinutes > nowMinutes))
+      .sort((a, b) => a.startMinutes - b.startMinutes);
+    const block = candidates[0];
+    if (!block) continue;
+
+    const startsAt = new Date(date.getTime() + block.startMinutes * 60_000);
+    const inProgress = offset === 0 && block.startMinutes <= nowMinutes;
+    const building = resolveBuilding(block.building);
+    const dayLabel =
+      offset === 0 ? 'Today' : offset === 1 ? 'Tomorrow' : date.toLocaleDateString('en-US', { weekday: 'long' });
+    const time = formatMinutes(block.startMinutes);
+    const when = inProgress
+      ? `now (until ${formatMinutes(block.endMinutes)})`
+      : offset === 0
+        ? `today at ${time}`
+        : offset === 1
+          ? `tomorrow at ${time}`
+          : `on ${dayLabel} at ${time}`;
+
+    return {
+      block,
+      startsAt,
+      inProgress,
+      buildingId: building?.id ?? null,
+      buildingName: building?.name ?? null,
+      dayLabel,
+      summary: `${block.courseCode} ${when} in ${block.building}`,
+    };
+  }
+  return null;
+}
+
+/** Loads the student's schedule and returns their next class (and whether it's the sample schedule). */
+export async function fetchNextClass(now: Date = new Date()): Promise<{ next: NextClass | null; isSample: boolean }> {
+  const { classes, isSample } = await fetchMyClassBlocks();
+  return { next: findNextClass(classes, now), isSample };
+}
+
 export async function fetchCampusEventActivities(): Promise<CommunityActivity[]> {
   try {
     const res = await fetch('/api/v1/events');

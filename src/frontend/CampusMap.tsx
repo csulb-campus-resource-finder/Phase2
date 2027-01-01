@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
+import { fetchNextClass } from '../phase2/services/CampusIntelligenceService';
 
 interface CampusResource {
   id: string;
@@ -20,8 +21,8 @@ interface CampusResource {
 
 const CSULB_MAP_ID = '1314';
 const CSULB_CENTER: google.maps.LatLngLiteral = { lat: 33.7812, lng: -118.1145 };
-const ROUTE_ORIGIN: google.maps.LatLngLiteral = { lat: 33.7776, lng: -118.1146 };
-const STORAGE_KEY = 'csulb_campus_map_resources_v1';
+const ROUTE_ORIGIN: google.maps.LatLngLiteral = { lat: 33.7771, lng: -118.1148 }; // University Library
+const STORAGE_KEY = 'csulb_campus_map_resources_v2';
 
 const INITIAL_RESOURCES: CampusResource[] = [
   {
@@ -35,8 +36,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Wi-Fi • Quiet Study • Computer Labs',
     address: 'University Library, CSULB',
     description: 'Main campus library at California State University, Long Beach.',
-    lat: 33.7776,
-    lng: -118.1146,
+    lat: 33.7771,
+    lng: -118.1148,
     zoom: 18,
     concept3dLocationId: '91209',
   },
@@ -51,8 +52,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Food Court • Lounge • Games Room',
     address: 'University Student Union, CSULB',
     description: 'Central student union hub near University Dining Plaza.',
-    lat: 33.7806,
-    lng: -118.1137,
+    lat: 33.7813,
+    lng: -118.1135,
     zoom: 18,
     concept3dLocationId: '91380',
   },
@@ -83,8 +84,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'CECS Labs • Study Lounges • Tutoring',
     address: 'Vivian Engineering Center, CSULB',
     description: 'Engineering facility near The Outpost Grill and ECS.',
-    lat: 33.7824,
-    lng: -118.1112,
+    lat: 33.7828,
+    lng: -118.1104,
     zoom: 18,
   },
   {
@@ -98,8 +99,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'CS Labs • Lecture Halls • Faculty Offices',
     address: 'Engineering and Computer Science, CSULB',
     description: 'Computer science and engineering building on east campus.',
-    lat: 33.7826,
-    lng: -118.1121,
+    lat: 33.7835,
+    lng: -118.1103,
     zoom: 18,
   },
   {
@@ -112,8 +113,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Computer Labs • Study Rooms • Advising',
     address: 'Horn Center, CSULB',
     description: 'Academic computing and study center near Coast Guard Dr.',
-    lat: 33.7796,
-    lng: -118.1157,
+    lat: 33.7833,
+    lng: -118.1141,
     zoom: 18,
   },
   {
@@ -127,8 +128,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Enrollment Services • Financial Aid • Advising',
     address: 'Brotman Hall, CSULB',
     description: 'Administrative building along Brotman Dr.',
-    lat: 33.7817,
-    lng: -118.1162,
+    lat: 33.7827,
+    lng: -118.115,
     zoom: 18,
   },
   {
@@ -142,8 +143,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Lecture Halls • Classrooms • Study Areas',
     address: 'Peterson Hall 1, CSULB',
     description: 'Classroom building near W Campus Dr and East Rd.',
-    lat: 33.7792,
-    lng: -118.1152,
+    lat: 33.7789,
+    lng: -118.1125,
     zoom: 18,
   },
   {
@@ -157,8 +158,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Science Labs • Lecture Halls • Faculty Labs',
     address: 'Hall of Science, CSULB',
     description: 'Natural sciences building near University Dining Plaza.',
-    lat: 33.7811,
-    lng: -118.1135,
+    lat: 33.7798,
+    lng: -118.1125,
     zoom: 18,
   },
   {
@@ -172,8 +173,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Classrooms • Advising • Career Center',
     address: 'College of Business, CSULB',
     description: 'College of Business building on campus.',
-    lat: 33.7823,
-    lng: -118.1166,
+    lat: 33.7841,
+    lng: -118.1161,
     zoom: 18,
   },
   {
@@ -187,8 +188,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Fitness Center • Indoor Pool • Climbing Wall',
     address: 'Student Recreation & Wellness Center, CSULB',
     description: 'Campus recreation and wellness center.',
-    lat: 33.7839,
-    lng: -118.1107,
+    lat: 33.7852,
+    lng: -118.1091,
     zoom: 18,
   },
   {
@@ -202,7 +203,7 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Athletics • Fitness • Arena',
     address: 'Walter Pyramid, Long Beach',
     description: 'Indoor arena on north campus.',
-    lat: 33.7874,
+    lat: 33.7873,
     lng: -118.1144,
     zoom: 18,
   },
@@ -232,8 +233,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Student/General Parking',
     address: 'G1 Parking Lot, CSULB',
     description: 'Campus parking lot G1.',
-    lat: 33.7797,
-    lng: -118.1202,
+    lat: 33.7817,
+    lng: -118.1192,
     zoom: 18,
   },
   {
@@ -247,8 +248,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Student/General Parking • Near Japanese Garden',
     address: 'G2 Parking Lot, CSULB',
     description: 'Campus parking lot G2 near Earl Burns Miller Japanese Garden.',
-    lat: 33.7834,
-    lng: -118.1194,
+    lat: 33.7839,
+    lng: -118.1208,
     zoom: 18,
     concept3dLocationId: '91383',
   },
@@ -263,7 +264,7 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Student/General Parking',
     address: 'G3 Parking Lot, CSULB',
     description: 'Campus parking lot G3.',
-    lat: 33.7804,
+    lat: 33.7829,
     lng: -118.1173,
     zoom: 18,
   },
@@ -278,8 +279,8 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Student/General Parking',
     address: 'G4 Parking Lot, CSULB',
     description: 'Campus parking lot G4.',
-    lat: 33.7826,
-    lng: -118.1188,
+    lat: 33.7844,
+    lng: -118.1184,
     zoom: 18,
   },
   {
@@ -293,23 +294,23 @@ const INITIAL_RESOURCES: CampusResource[] = [
     amenities: 'Student/General Parking',
     address: 'G6 Parking Lot, CSULB',
     description: 'Campus parking lot G6.',
-    lat: 33.7846,
+    lat: 33.7849,
     lng: -118.1174,
     zoom: 18,
   },
   {
-    id: 'pyramid-structure',
-    name: 'Pyramid Parking Structure',
-    shortLabel: 'PYR PKG',
-    mapCode: 'PYR PKG',
+    id: 'palo-verde-structure',
+    name: 'Palo Verde North Parking Structure',
+    shortLabel: 'PV PKG',
+    mapCode: 'PV PKG',
     category: 'parking',
     status: 'Multi-Level Permit Parking',
     walkTime: '6 min walk',
     amenities: 'Covered Parking • EV Stations',
-    address: 'Pyramid Parking Structure, CSULB',
-    description: 'Multi-level campus parking structure.',
-    lat: 33.7852,
-    lng: -118.1165,
+    address: 'Palo Verde North Parking Structure, CSULB',
+    description: 'Multi-level campus parking structure on Palo Verde Ave.',
+    lat: 33.7872,
+    lng: -118.1094,
     zoom: 18,
   },
 ];
@@ -495,6 +496,8 @@ export const CampusMap: React.FC = () => {
   const [userLocation, setUserLocation] = useState<google.maps.LatLngLiteral | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [travelMode, setTravelMode] = useState<'WALKING' | 'DRIVING'>('WALKING');
+  const [findingNextClass, setFindingNextClass] = useState<boolean>(false);
+  const [nextClassMessage, setNextClassMessage] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
   const locationWatchIdRef = useRef<number | null>(null);
   const userMarkerRef = useRef<google.maps.Marker | null>(null);
 
@@ -981,6 +984,41 @@ export const CampusMap: React.FC = () => {
     })
     .sort((a, b) => b.score - a.score)
     .map(({ item }) => item);
+
+  // "Find my next class": loads the student's schedule, picks the class that is on now
+  // or coming up next, and shows the route to its building.
+  const handleFindNextClass = async () => {
+    setFindingNextClass(true);
+    setNextClassMessage(null);
+    try {
+      const { next, isSample } = await fetchNextClass();
+      const sampleNote = isSample ? ' (sample schedule — sign in and add your classes to see your own)' : '';
+      if (!next) {
+        setNextClassMessage({ kind: 'warn', text: `No upcoming classes found in your schedule this week${sampleNote}.` });
+        return;
+      }
+      const resource = next.buildingId ? resources.find((r) => r.id === next.buildingId) : undefined;
+      if (!resource) {
+        setNextClassMessage({
+          kind: 'warn',
+          text: `Your next class is ${next.summary}. That building isn't on this map yet, so try searching for it above.`,
+        });
+        setSearchQuery(next.block.building);
+        setShowResults(true);
+        return;
+      }
+      setSearchQuery(resource.name);
+      focusAndZoomLocation(resource, true, Math.max(17, resource.zoom - 1));
+      setNextClassMessage({
+        kind: 'ok',
+        text: `🎓 Next class: ${next.summary}. Showing the ${travelMode === 'DRIVING' ? 'driving' : 'walking'} route to ${resource.name}${sampleNote}.`,
+      });
+    } catch {
+      setNextClassMessage({ kind: 'warn', text: 'Could not load your schedule. Check your connection and try again.' });
+    } finally {
+      setFindingNextClass(false);
+    }
+  };
 
   const handleGetDirections = () => {
     focusAndZoomLocation(selectedResource, true, Math.max(17, selectedResource.zoom - 1));
@@ -1625,6 +1663,14 @@ export const CampusMap: React.FC = () => {
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             type="button"
+            onClick={handleFindNextClass}
+            disabled={findingNextClass}
+            style={{ padding: '8px 14px', borderRadius: '999px', border: 'none', background: '#FFC72C', color: '#002B49', fontWeight: 800, fontSize: '13px', cursor: findingNextClass ? 'wait' : 'pointer' }}
+          >
+            🎓 {findingNextClass ? 'Finding your next class…' : 'Find my next class'}
+          </button>
+          <button
+            type="button"
             onClick={handleUseMyLocation}
             style={{ padding: '8px 14px', borderRadius: '999px', border: '1.5px solid #2563EB', background: userLocation ? '#DBEAFE' : '#FFFFFF', color: '#1D4ED8', fontWeight: 800, fontSize: '13px', cursor: 'pointer' }}
           >
@@ -1644,6 +1690,23 @@ export const CampusMap: React.FC = () => {
             ))}
           </div>
         </div>
+        {nextClassMessage && (
+          <p
+            role="status"
+            style={{
+              margin: 0,
+              background: nextClassMessage.kind === 'ok' ? '#ECFDF5' : '#FFFBEB',
+              color: nextClassMessage.kind === 'ok' ? '#065F46' : '#92400E',
+              border: `1px solid ${nextClassMessage.kind === 'ok' ? '#A7F3D0' : '#FDE68A'}`,
+              borderRadius: '0.5rem',
+              padding: '8px 12px',
+              fontSize: '13px',
+              fontWeight: 700,
+            }}
+          >
+            {nextClassMessage.text}
+          </p>
+        )}
         {locationError && (
           <p role="alert" style={{ margin: 0, background: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA', borderRadius: '0.5rem', padding: '8px 12px', fontSize: '13px', fontWeight: 700 }}>
             {locationError}

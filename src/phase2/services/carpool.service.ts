@@ -22,8 +22,22 @@ export interface CarpoolPost {
   availableSeats: number;
   savedAlert: boolean;
   createdAt: string;
+  /** True when the post belongs to a CSULB account (set by the server, not by the name). */
+  verified?: boolean;
   requests?: CarpoolMatchRequest[];
 }
+
+export interface CarpoolChatMessage {
+  id: string;
+  text: string;
+  createdAt: string;
+  /** True for messages the signed-in student sent. */
+  mine: boolean;
+}
+
+export type CarpoolPostUpdate = Partial<
+  Pick<CarpoolPost, 'displayName' | 'originArea' | 'destination' | 'departureDate' | 'departureTime' | 'availableSeats' | 'savedAlert'>
+>;
 
 export interface CreateCarpoolPostPayload {
   userId: string;
@@ -68,6 +82,18 @@ interface ApiResponse<T> {
 const DEFAULT_BASE_URL =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '';
 
+/** Sends the sign-in token, so the server knows which student is posting or responding. */
+function authHeaders(json = false): Record<string, string> {
+  const headers: Record<string, string> = json ? { 'Content-Type': 'application/json' } : {};
+  try {
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sso_token') : null;
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    // storage blocked: send without a token
+  }
+  return headers;
+}
+
 async function parseApiResponse<T>(response: Response): Promise<T> {
   let body: ApiResponse<T> | null = null;
   try {
@@ -94,7 +120,7 @@ export const carpoolApi = {
   ): Promise<CarpoolPost> {
     const response = await fetch(`${baseUrl}/api/carpool/posts`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify(payload),
     });
     return parseApiResponse<CarpoolPost>(response);
@@ -112,7 +138,7 @@ export const carpoolApi = {
 
     const qs = params.toString();
     const url = qs ? `${baseUrl}/api/carpool/posts?${qs}` : `${baseUrl}/api/carpool/posts`;
-    const response = await fetch(url);
+    const response = await fetch(url, { headers: authHeaders() });
     return parseApiResponse<CarpoolPost[]>(response);
   },
 
@@ -124,7 +150,7 @@ export const carpoolApi = {
   ): Promise<CarpoolMatchRequest> {
     const response = await fetch(`${baseUrl}/api/carpool/posts/${postId}/requests`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({ requesterId, requesterName }),
     });
     return parseApiResponse<CarpoolMatchRequest>(response);
@@ -140,7 +166,7 @@ export const carpoolApi = {
       departureTime: query.departureTime.trim(),
     });
     if (query.userId) params.set('userId', query.userId);
-    const response = await fetch(`${baseUrl}/api/carpool/matches?${params.toString()}`);
+    const response = await fetch(`${baseUrl}/api/carpool/matches?${params.toString()}`, { headers: authHeaders() });
     return parseApiResponse<CarpoolPost[]>(response);
   },
 
@@ -153,17 +179,53 @@ export const carpoolApi = {
   ): Promise<CarpoolMatchRequest> {
     const response = await fetch(`${baseUrl}/api/carpool/requests/${encodeURIComponent(requestId)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({ status, actorId }),
     });
     return parseApiResponse<CarpoolMatchRequest>(response);
   },
 
+  /** The student who posted the ride changes its details. */
+  async updatePost(postId: string, changes: CarpoolPostUpdate, baseUrl: string = DEFAULT_BASE_URL): Promise<CarpoolPost> {
+    const response = await fetch(`${baseUrl}/api/carpool/posts/${encodeURIComponent(postId)}`, {
+      method: 'PATCH',
+      headers: authHeaders(true),
+      body: JSON.stringify(changes),
+    });
+    return parseApiResponse<CarpoolPost>(response);
+  },
+
+  /** The student who posted the ride removes it (its requests and messages go with it). */
+  async deletePost(postId: string, baseUrl: string = DEFAULT_BASE_URL): Promise<{ id: string }> {
+    const response = await fetch(`${baseUrl}/api/carpool/posts/${encodeURIComponent(postId)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    return parseApiResponse<{ id: string }>(response);
+  },
+
+  /** Messages between the rider and the student who posted the ride. */
+  async listMessages(requestId: string, baseUrl: string = DEFAULT_BASE_URL): Promise<CarpoolChatMessage[]> {
+    const response = await fetch(`${baseUrl}/api/carpool/requests/${encodeURIComponent(requestId)}/messages`, {
+      headers: authHeaders(),
+    });
+    return parseApiResponse<CarpoolChatMessage[]>(response);
+  },
+
+  async sendMessage(requestId: string, text: string, baseUrl: string = DEFAULT_BASE_URL): Promise<CarpoolChatMessage> {
+    const response = await fetch(`${baseUrl}/api/carpool/requests/${encodeURIComponent(requestId)}/messages`, {
+      method: 'POST',
+      headers: authHeaders(true),
+      body: JSON.stringify({ text }),
+    });
+    return parseApiResponse<CarpoolChatMessage>(response);
+  },
+
   /** Ride requests this student has sent, with the post they were sent to. */
   async listMyRequests(requesterId: string, baseUrl: string = DEFAULT_BASE_URL): Promise<MyCarpoolRequest[]> {
-    const response = await fetch(
-      `${baseUrl}/api/carpool/requests?requesterId=${encodeURIComponent(requesterId)}`
-    );
+    const response = await fetch(`${baseUrl}/api/carpool/requests?requesterId=${encodeURIComponent(requesterId)}`, {
+      headers: authHeaders(),
+    });
     return parseApiResponse<MyCarpoolRequest[]>(response);
   },
 };

@@ -11,6 +11,7 @@ import {
   getCurrentSubscription,
   isPushSupported,
   loadSavedPreferences,
+  sendTestNotification,
 } from '../phase2/services/pushClient';
 
 const CATEGORY_LABELS: Record<PushCategory, string> = {
@@ -70,6 +71,24 @@ export const NotificationSettings: React.FC = () => {
       setMessage({ kind: 'ok', text: enabled ? 'Notification settings updated.' : "Notifications are on. You'll get alerts even when the app is closed." });
     } catch (err: any) {
       setMessage({ kind: 'error', text: err?.message || 'Could not turn on notifications.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendTest = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await sendTestNotification();
+      setMessage({
+        kind: 'ok',
+        text:
+          'Test sent. A banner should pop up in a few seconds. No banner? Check that notifications for your browser are ' +
+          "allowed in your computer's or phone's settings, and that Do Not Disturb / Focus is off.",
+      });
+    } catch (err: any) {
+      setMessage({ kind: 'error', text: err?.message || 'Could not send the test notification.' });
     } finally {
       setBusy(false);
     }
@@ -157,6 +176,16 @@ export const NotificationSettings: React.FC = () => {
             >
               {busy ? 'Saving…' : enabled ? 'Save notification settings' : 'Turn on notifications'}
             </button>
+            {enabled && (
+              <button
+                type="button"
+                onClick={sendTest}
+                disabled={busy}
+                style={{ padding: '8px 16px', borderRadius: '0.5rem', border: '1px solid #002B49', background: '#FFFFFF', color: '#002B49', fontWeight: 800, fontSize: '13px', cursor: busy ? 'wait' : 'pointer' }}
+              >
+                🔔 Send a test notification
+              </button>
+            )}
             {enabled && (
               <button
                 type="button"
